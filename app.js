@@ -9,6 +9,7 @@
   const NS = 'http://www.w3.org/2000/svg';
   const P = {
     'layout-dashboard': '<rect width="7" height="9" x="3" y="3" rx="1"/><rect width="7" height="5" x="14" y="3" rx="1"/><rect width="7" height="9" x="14" y="12" rx="1"/><rect width="7" height="5" x="3" y="16" rx="1"/>',
+    'log-out': '<path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><polyline points="16 17 21 12 16 7"/><line x1="21" x2="9" y1="12" y2="12"/>',
     'package': '<path d="m7.5 4.27 9 5.15"/><path d="M21 8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16Z"/><path d="m3.3 7 8.7 5 8.7-5"/><path d="M12 22V12"/>',
     'package-plus': '<path d="M16 16h6"/><path d="M19 13v6"/><path d="M21 10V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l2-1.14"/><path d="m7.5 4.27 9 5.15"/><polyline points="3.29 7 12 12 20.71 7"/><line x1="12" x2="12" y1="22" y2="12"/>',
     'package-minus': '<path d="M16 16h6"/><path d="M21 10V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l2-1.14"/><path d="m7.5 4.27 9 5.15"/><polyline points="3.29 7 12 12 20.71 7"/><line x1="12" x2="12" y1="22" y2="12"/>',
@@ -91,7 +92,7 @@
     [/^(Download|Export)\b/i, 'download'], [/^(Import|Upload|Restore|Replace my data)\b/i, 'upload'], [/^Save\b/i, 'save'],
     [/^(Unlock|Show \()/i, 'lock-open'], [/^Hide$/i, 'eye-off'], [/^Bulk price/i, 'tags'], [/^(Adjust|Bulk stock)/i, 'sliders'],
     [/^Withdraw/i, 'banknote'], [/^Close the day/i, 'circle-check'], [/^Go to\b/i, 'arrow-right'], [/^(Refund|Return)\b/i, 'undo'],
-    [/^Search\b/i, 'search'], [/^Protect|^Ask browser/i, 'database-backup']
+    [/^(Sign out|Log out)\b/i, 'log-out'], [/^Search\b/i, 'search'], [/^Protect|^Ask browser/i, 'database-backup']
   ];
   function forLabel(text) {
     const s = String(text || '').trim(); if (!s) return null;
@@ -478,7 +479,7 @@ window.SmartStock.i18n.addPhrases({"Set all costs to purchase price": "ကုန
 
   // key -> default value (objects for meta/settings, arrays for collections)
   const DEFAULTS = {
-    meta: {}, settings: {},
+    meta: {}, settings: {}, staff: [],
     products: [], categories: [], sales: [], purchases: [], suppliers: [], customers: [], expenses: [],
     payments: [], stockMovements: [], stocktakes: [], notifications: [], auditLogs: [], cashSessions: []
   };
@@ -511,6 +512,7 @@ window.SmartStock.i18n.addPhrases({"Set all costs to purchase price": "ကုန
   const listeners = new Set();
   function emit(evt) { listeners.forEach((fn) => { try { fn(evt); } catch (e) { console.error(e); } }); }
   const clone = (v) => JSON.parse(JSON.stringify(v));
+  let _guardFn = null;   // V3: permission guard installed by auth.js
   const _hooks = { beforeWrite: null };   // TEST ONLY: lets tests make the Nth write() fail. Never set by the app.
 
   function assertKey(key) { if (!KEYS.includes(key)) throw new StorageError('BAD_KEY', 'Unknown storage key: ' + key); }
@@ -578,6 +580,7 @@ window.SmartStock.i18n.addPhrases({"Set all costs to purchase price": "ကုန
     if (!typeOk(key, value)) throw new StorageError('BAD_TYPE', `Invalid data type for "${key}".`);
     try { JSON.stringify(value); } catch (e) { throw new StorageError('SERIALIZE', 'Data could not be converted to JSON.', e); }
     if (_hooks.beforeWrite) _hooks.beforeWrite(key);
+    if (_guardFn && !(opts && opts.rollback)) _guardFn(key, value, cache[key], opts || {});
     cache[key] = value; dirty.add(key); if (opts && opts.force) forced.add(key);
     if (failed.size) { failed.forEach((k) => { dirty.add(k); if (failedForced.has(k)) forced.add(k); }); failed.clear(); failedForced.clear(); }   // a new change also retries earlier failed ones
     if (state === 'saved') setState('saving');
@@ -708,7 +711,7 @@ window.SmartStock.i18n.addPhrases({"Set all costs to purchase price": "ကုန
       write(key, list.filter((r) => r.id !== id));
     }
   };
-  const PROTECTED = ['sales', 'purchases', 'payments', 'stockMovements', 'auditLogs', 'cashSessions', 'expenses', 'stocktakes'];
+  const PROTECTED = ['staff', 'sales', 'purchases', 'payments', 'stockMovements', 'auditLogs', 'cashSessions', 'expenses', 'stocktakes'];
 
   /** Monotonic counter kept in meta (used for human-readable numbers such as ST-0001). */
   function counter(name) {
@@ -897,13 +900,13 @@ window.SmartStock.i18n.addPhrases({"Set all costs to purchase price": "ကုန
   function replaceAll(dbData) {
     KEYS.forEach((k) => { if (dbData[k] !== undefined && !typeOk(k, dbData[k])) throw new StorageError('BAD_TYPE', `Invalid data type for "${k}".`); });
     const snap = snapshot(KEYS);
-    try { KEYS.forEach((k) => write(k, dbData[k] !== undefined ? dbData[k] : clone(DEFAULTS[k]), { force: true })); }
+    try { KEYS.forEach((k) => write(k, dbData[k] !== undefined ? dbData[k] : clone(DEFAULTS[k]), { force: true, replace: true })); }
     catch (e) { restore(snap); throw e; }
   }
 
   /* ---------- Multi-key transactions (all-or-nothing) ---------- */
   function snapshot(keys) { const s = {}; keys.forEach((k) => { s[k] = read(k); }); return s; }
-  function restore(snap) { Object.keys(snap).forEach((k) => { try { write(k, snap[k], { force: true }); } catch (e) { console.error('[SmartStock] rollback failed for ' + k, e); } }); }
+  function restore(snap) { Object.keys(snap).forEach((k) => { try { write(k, snap[k], { force: true, rollback: true }); } catch (e) { console.error('[SmartStock] rollback failed for ' + k, e); } }); }
   /** Runs fn(); if it throws, every listed key is put back exactly as it was. Writers always replace arrays, never mutate them.
    *  Everything written inside one user action is saved to IndexedDB as one atomic transaction. */
   function transaction(keys, fn) { const snap = snapshot(keys); try { return fn(); } catch (e) { restore(snap); throw e; } }
@@ -914,7 +917,7 @@ window.SmartStock.i18n.addPhrases({"Set all costs to purchase price": "ကုန
   SS.storage = {
     SCHEMA_VERSION, KEYS, PREFIX, StorageError, init, read, write, uid, counter, collection, object: objectStore,
     checkIntegrity, exportAll, usage, estimate, requestPersistence, resetAll, recoverPending() { return null; }, snapshot, restore, transaction, replaceAll, migrateDb, MIGRATIONS, DEFAULTS,
-    flush, retry, status() { return { state, error: lastError }; }, verifyPersisted, refreshFromDb,
+    setGuard(fn) { _guardFn = fn; }, flush, retry, status() { return { state, error: lastError }; }, verifyPersisted, refreshFromDb,
     hasAux, getAux, setAux, removeAux, legacyInfo, removeLegacy, _hooks,
     onChange(fn) { listeners.add(fn); return () => listeners.delete(fn); }
   };
@@ -931,7 +934,7 @@ window.SmartStock.i18n.addPhrases({"Set all costs to purchase price": "ကုန
   const MAX_ENTRIES = 5000;
   const COST_FIELDS = ['purchasePrice', 'unitCost', 'costSnapshot', 'previousPurchasePrice', 'newPurchasePrice'];
 
-  function operator() { return (SS.settings && SS.settings.get().operatorLabel) || 'Owner'; }
+  function operator() { return SS.auth ? SS.auth.label() : ((SS.settings && SS.settings.get().operatorLabel) || 'Owner'); }
 
   /** record(actionType, relatedRecord:{type,id,label?}, previous, next) */
   function record(actionType, related, previous, next) {
@@ -940,7 +943,7 @@ window.SmartStock.i18n.addPhrases({"Set all costs to purchase price": "ကုန
       list.push({
         id: SS.storage.uid('act'), actionType, related: related || null,
         previous: previous == null ? null : previous, next: next == null ? null : next,
-        timestamp: Date.now(), operator: operator()
+        timestamp: Date.now(), operator: operator(), actor: SS.auth ? SS.auth.actorBrief() : null
       });
       // Keep the log bounded without ever touching financial records themselves.
       SS.storage.write('auditLogs', list.length > MAX_ENTRIES ? list.slice(list.length - MAX_ENTRIES) : list);
@@ -960,6 +963,7 @@ window.SmartStock.i18n.addPhrases({"Set all costs to purchase price": "ကုန
   /** list({search, limit}) — cost fields redacted unless authorised. */
   function list(opts) {
     opts = opts || {};
+    if (SS.auth && !SS.auth.isOwner()) return [];   // the activity log is Owner-only
     const canCost = SS.privacy && SS.privacy.canViewCost();
     let items = SS.storage.read('auditLogs').slice().reverse();
     if (opts.search) {
@@ -1014,7 +1018,7 @@ window.SmartStock.i18n.addPhrases({"Set all costs to purchase price": "ကုန
   const privacy = {
     hasPin() { return !!get().privacy.hash; },
     /** The ONLY permission check for purchase prices. UI must call this before fetching cost data. */
-    canViewCost() { return unlocked; },
+    canViewCost() { return !!(SS.auth && SS.auth.isOwner()); },
     lock() { if (unlocked) { unlocked = false; notify(); } },
     async setPin(newPin, currentPin) {
       if (!/^\d{4,8}$/.test(newPin)) throw new Error('PIN must be 4–8 digits.');
@@ -1026,6 +1030,7 @@ window.SmartStock.i18n.addPhrases({"Set all costs to purchase price": "ကုန
     async verify(pin) { const p = get().privacy; return !!p.hash && (await hashPin(String(pin || ''), p.salt)) === p.hash; },
     /** Verifies a PIN typed into an inline field and unlocks cost access for this page view. */
     async tryUnlock(pin) {
+      if (SS.auth.isOwner()) return true; throw new Error('Only the Owner can view purchase prices.');
       if (!privacy.hasPin()) throw new Error('Set an administrator PIN in Settings first.');
       if (!(await privacy.verify(pin))) return false;
       unlocked = true; notify(); SS.audit.record('privacy.cost_unlocked', { type: 'settings', id: 'privacy' });
@@ -1034,7 +1039,8 @@ window.SmartStock.i18n.addPhrases({"Set all costs to purchase price": "ကုန
     /** Shows PIN dialog; resolves true when cost access was granted. */
     requestUnlock() {
       return new Promise((resolve) => {
-        if (unlocked) return resolve(true);
+        if (SS.auth.isOwner()) return resolve(true);
+        if (!SS.auth.isOwner()) { SS.utils.toast('Only the Owner can view purchase prices.', 'warning'); return resolve(false); }
         if (!privacy.hasPin()) {
           SS.utils.toast('Set an administrator PIN in Settings first.', 'warning');
           return resolve(false);
@@ -1104,7 +1110,7 @@ window.SmartStock.i18n.addPhrases({"Set all costs to purchase price": "ကုန
       el('div', { class: 'btn-row' }, el('button', { class: 'btn primary', type: 'submit' }, SS.i18n.t('save'))));
 
     form.addEventListener('submit', (e) => {
-      e.preventDefault();
+      e.preventDefault(); try { SS.auth.require('settings.manage'); } catch (x) { return SS.utils.toast(x.message, 'error'); }
       const low = SS.utils.toInt(form.sLow.value), tax = Number(form.sTax.value);
       let bad = false;
       [[form.sName, !form.sName.value.trim()], [form.sLow, low < 0], [form.sTax, !(tax >= 0 && tax <= 100)]].forEach(([n, invalid]) => { n.classList.toggle('invalid', invalid); bad = bad || invalid; });
@@ -1123,18 +1129,7 @@ window.SmartStock.i18n.addPhrases({"Set all costs to purchase price": "ကုန
     const pinMsg = el('div', { class: 'err', role: 'alert' });
     const cur = el('input', { class: 'input', id: 'pCur', type: 'password', inputmode: 'numeric', autocomplete: 'off' });
     const nw = el('input', { class: 'input', id: 'pNew', type: 'password', inputmode: 'numeric', autocomplete: 'off' });
-    const privacyCard = el('div', { class: 'card' }, el('div', { class: 'card-head' }, el('h2', null, 'Purchase price privacy')),
-      el('div', { class: 'notice' }, 'Purchase prices are hidden by default everywhere except authorised cost views. The PIN is stored in this browser’s storage: it keeps casual viewers out, but it is not strong security against anyone with direct access to this browser profile.'),
-      el('div', { class: 'form-grid' },
-        privacy.hasPin() ? field('Current PIN', 'pCur', cur) : el('div'),
-        field(privacy.hasPin() ? 'New PIN (4–8 digits)' : 'Set administrator PIN (4–8 digits)', 'pNew', nw)),
-      pinMsg,
-      el('div', { class: 'btn-row' },
-        el('button', { class: 'btn primary', type: 'button', onclick: async () => {
-          pinMsg.textContent = '';
-          try { await privacy.setPin(nw.value, cur.value); SS.utils.toast('Administrator PIN saved.', 'success'); SS.app.refresh(); }
-          catch (e) { pinMsg.textContent = e.message; }
-        } }, privacy.hasPin() ? 'Change PIN' : 'Set PIN')));
+    const privacyCard = SS.auth.settingsCard();
 
     // Offline app card (optional service worker)
     const pwaMsg = el('p', { class: 'small muted', id: 'pwaMsg' }, 'Checking…'); const pwaBtn = el('button', { class: 'btn', type: 'button', id: 'pwaBtn', disabled: true }, '…'); const pwaInstall = el('button', { class: 'btn', type: 'button', id: 'pwaInstall', style: 'display:none', onclick: async () => { await SS.pwa.install(); } }, 'Install app');
@@ -1175,7 +1170,7 @@ window.SmartStock.i18n.addPhrases({"Set all costs to purchase price": "ကုန
       el('p', { class: 'small muted' }, 'Data is saved in this browser (IndexedDB) on this device only. It does not sync to other browsers or devices. Use Backup & Restore to save everything to a file.'),
       el('div', { class: 'btn-row' }, el('button', { class: 'btn danger', type: 'button', onclick: async () => {
         const ok = await SS.utils.confirmDialog('Reset application?', 'This permanently deletes ALL SmartStock data in this browser (products, sales, purchases, settings, logs). Create a backup first (Backup & Restore page) — a reset cannot be undone.', 'Delete everything', true);
-        if (!ok) return;
+        if (!ok) return; if (!(await SS.auth.confirmOwnerPassword('Enter the Owner password to delete ALL data.'))) return;
         const typed = el('input', { class: 'input', id: 'rstTxt', 'aria-label': 'Type RESET' });
         SS.utils.openModal({ title: 'Type RESET to confirm', body: el('div', { class: 'field' }, typed), actions: [
           { label: SS.i18n.t('cancel') },
@@ -1290,6 +1285,7 @@ window.SmartStock.i18n.addPhrases({"Set all costs to purchase price": "ကုန
    * Writes the movement first, then the product; if the product write fails the movement is rolled back.
    */
   function adjust(opts) {
+    SS.auth.requireStock(opts.type); if (!SS.auth.isOwner()) opts = Object.assign({}, opts, { unitCost: null });
     const t = TYPES[opts.type];
     if (!t) throw new Error('Unknown stock movement type.');
     let q = qty(opts.quantity);
@@ -1312,7 +1308,7 @@ window.SmartStock.i18n.addPhrases({"Set all costs to purchase price": "ကုန
       const cost = SS.utils.toInt(opts.unitCost);
       avgCost = next > 0 ? Math.round((prev * avgCost + delta * cost) / next) : cost;   // weighted-average costing
     }
-    const mv = { id: SS.storage.uid('mov'), productId: p.id, type: opts.type, quantity: delta, previousStock: prev, newStock: next, reason, relatedId: opts.relatedId || null, createdAt: Date.now() };
+    const mv = { id: SS.storage.uid('mov'), productId: p.id, type: opts.type, quantity: delta, previousStock: prev, newStock: next, reason, relatedId: opts.relatedId || null, createdAt: Date.now(), by: SS.auth.label(), byStaffId: SS.auth.actor().staffId };
     if (plan) mv.batches = plan.used;
     const moves = SS.storage.read('stockMovements').slice();
     const movesBefore = moves.slice();
@@ -1417,8 +1413,8 @@ window.SmartStock.i18n.addPhrases({"Set all costs to purchase price": "ကုန
         el('div', { class: 'grid', style: 'margin-bottom:16px' },
           el('div', { class: 'col-4' }, el('div', { class: 'card stat' }, el('div', { class: 'label' }, 'Total stock units'), el('div', { class: 'value' }, formatQty(v.units)))),
           el('div', { class: 'col-4' }, el('div', { class: 'card stat' }, el('div', { class: 'label' }, 'Retail value'), el('div', { class: 'value' }, formatMMK(v.retail)))),
-          el('div', { class: 'col-4' }, el('div', { class: 'card stat' }, el('div', { class: 'label' }, 'Cost value'), el('div', { class: 'value' }, v.cost == null ? el('span', { class: 'mask' }, '••••••') : formatMMK(v.cost)),
-            el('div', { class: 'hint' }, v.cost == null ? el('button', { class: 'btn sm', type: 'button', onclick: () => SS.privacy.requestUnlock().then((ok) => ok && SS.app.refresh()) }, 'Show (admin PIN)') : el('button', { class: 'btn sm', type: 'button', onclick: () => { SS.privacy.lock(); SS.app.refresh(); } }, 'Hide'))))),
+          SS.auth.ownerOnly(el('div', { class: 'col-4' }, el('div', { class: 'card stat' }, el('div', { class: 'label' }, 'Cost value'), el('div', { class: 'value' }, v.cost == null ? el('span', { class: 'mask' }, '••••••') : formatMMK(v.cost)),
+            el('div', { class: 'hint' }, v.cost == null ? el('button', { class: 'btn sm', type: 'button', onclick: () => SS.privacy.requestUnlock().then((ok) => ok && SS.app.refresh()) }, 'Show (admin PIN)') : el('button', { class: 'btn sm', type: 'button', onclick: () => { SS.privacy.lock(); SS.app.refresh(); } }, 'Hide')))))),
         el('div', { class: 'card' }, table.node));
     }
 
@@ -1430,7 +1426,8 @@ window.SmartStock.i18n.addPhrases({"Set all costs to purchase price": "ကုန
         { key: 'type', label: 'Type', render: (m) => (TYPES[m.type] || {}).label || m.type },
         { key: 'quantity', label: 'Change', num: true, render: (m) => (m.quantity > 0 ? '+' : '') + formatQty(m.quantity) },
         { key: 'newStock', label: 'Stock after', num: true, render: (m) => `${formatQty(m.previousStock)} → ${formatQty(m.newStock)}` },
-        { key: 'reason', label: 'Reason', sortable: false }] });
+        { key: 'reason', label: 'Reason', sortable: false },
+        { key: 'by', label: 'By', render: (m) => m.by || '—' }] });
       return el('div', { class: 'card' }, table.node);
     }
 
@@ -1748,6 +1745,7 @@ window.SmartStock.i18n.addPhrases({"Set all costs to purchase price": "ကုန
   }
 
   function create(d, imageId) {
+    SS.auth.require('product.create');
     const sku = d.sku.trim() || SS.barcode.generateInternal();
     const hasCost = d.purchasePrice != null && d.purchasePrice !== '';
     const cost = hasCost ? toInt(d.purchasePrice) : 0;
@@ -1755,7 +1753,7 @@ window.SmartStock.i18n.addPhrases({"Set all costs to purchase price": "ကုန
       name: d.name.trim(), sku, barcode: d.barcode.trim(), categoryId: d.categoryId || '', supplierId: d.supplierId || '', brand: d.brand.trim(), unit: d.unit, customUnit: d.customUnit.trim(),
       variant: { size: d.size.trim(), color: d.color.trim(), model: d.model.trim() }, purchasePrice: cost, avgCost: cost, sellingPrice: toInt(d.sellingPrice), wholesalePrice: d.wholesalePrice === '' || d.wholesalePrice == null ? null : toInt(d.wholesalePrice), stock: 0,
       lowStockThreshold: d.lowStockThreshold === '' ? null : Number(d.lowStockThreshold), description: d.description.trim(), imageId: imageId || '', status: 'active',
-      trackBatches: !!d.trackBatches, batches: [],
+      trackBatches: !!d.trackBatches, batches: [], createdBy: SS.auth.label(), costPending: !SS.auth.isOwner(),
       priceHistory: [{ type: 'selling', previous: null, next: toInt(d.sellingPrice), at: Date.now() }].concat(hasCost ? [{ type: 'purchase', previous: null, next: cost, at: Date.now() }] : [])
     }, 'prd');
     SS.audit.record('product.created', { type: 'product', id: rec.id, label: rec.name }, null, { name: rec.name, sku, sellingPrice: rec.sellingPrice });
@@ -1766,6 +1764,7 @@ window.SmartStock.i18n.addPhrases({"Set all costs to purchase price": "ကုန
 
   function update(id, d, imageId) {
     const before = raw(id); if (!before) throw new Error('Product not found.');
+    SS.auth.require('product.edit_basic'); if (!SS.auth.can('product.edit_price') && toInt(d.sellingPrice) !== before.sellingPrice) throw new Error('Only the Owner can change selling prices.');
     const patch = {
       name: d.name.trim(), sku: d.sku.trim() || before.sku, barcode: d.barcode.trim(), categoryId: d.categoryId || '', supplierId: d.supplierId || '', brand: d.brand.trim(), unit: d.unit, customUnit: d.customUnit.trim(),
       variant: { size: d.size.trim(), color: d.color.trim(), model: d.model.trim() }, sellingPrice: toInt(d.sellingPrice),
@@ -1795,6 +1794,7 @@ window.SmartStock.i18n.addPhrases({"Set all costs to purchase price": "ကုန
       if (!(before.avgCost > 0) || !SS.storage.read('stockMovements').some((m) => m.productId === id && m.type === 'purchase')) patch.avgCost = next;   // …except when there is no cost yet (product made without one): the first price entered becomes its cost, so stock value is not left at 0
     }
     patch.priceHistory = history;
+    if (SS.auth.isOwner() && before.costPending && d.purchasePrice != null && d.purchasePrice !== '' && toInt(d.purchasePrice) > 0) patch.costPending = false;
     const rec = SS.storage.collection.update('products', id, patch);
     SS.audit.record('product.updated', { type: 'product', id, label: rec.name }, { name: before.name, sku: before.sku }, { name: rec.name, sku: rec.sku });
     return rec;
@@ -1818,6 +1818,7 @@ window.SmartStock.i18n.addPhrases({"Set all costs to purchase price": "ကုန
   }
 
   function setArchived(id, archived) {
+    SS.auth.require('product.delete');
     const p = raw(id);
     SS.storage.collection.update('products', id, { status: archived ? 'archived' : 'active' });
     SS.audit.record(archived ? 'product.archived' : 'product.restored', { type: 'product', id, label: p.name });
@@ -1825,6 +1826,7 @@ window.SmartStock.i18n.addPhrases({"Set all costs to purchase price": "ကုန
 
   /** Bulk selling-price update in ONE write. changes: [{id, price}] */
   function applyPrices(changes) {
+    SS.auth.require('product.edit_price');
     const map = new Map(changes.map((c) => [c.id, c.price])); const now = Date.now(); let n = 0;
     const list = SS.storage.read('products').map((p) => {
       if (!map.has(p.id) || map.get(p.id) === p.sellingPrice) return p;
@@ -1864,6 +1866,7 @@ window.SmartStock.i18n.addPhrases({"Set all costs to purchase price": "ကုန
     const box = el('div', { class: 'cost-box' });
     const draw = () => {
       clear(box);
+      if (!SS.auth.isOwner()) { formState.costInput = null; box.style.display = 'none'; return; }
       if (SS.privacy.canViewCost()) {
         const inp = el('input', { class: 'input', id: 'pPurchase', type: 'number', min: '0', step: '1', value: initial == null ? '' : initial });
         formState.costInput = inp;
@@ -1905,6 +1908,7 @@ window.SmartStock.i18n.addPhrases({"Set all costs to purchase price": "ကုန
     const warn = el('div', { class: 'notice', style: 'display:none' }, 'Selling price is below purchase cost.');
     const checkMargin = () => { const c = state.costInput ? toInt(state.costInput.value) : (cur && cur.purchasePrice != null ? cur.purchasePrice : null); warn.style.display = c != null && ((f.selling.value !== '' && toInt(f.selling.value) < c) || (f.wholesale.value !== '' && toInt(f.wholesale.value) < c)) ? '' : 'none'; };
     f.selling.addEventListener('input', checkMargin); f.wholesale.addEventListener('input', checkMargin);
+    if (cur && !SS.auth.can('product.edit_price')) { f.selling.disabled = true; f.wholesale.disabled = true; f.selling.title = f.wholesale.title = 'Only the Owner can change selling prices'; }
 
     const track = el('input', { type: 'checkbox', id: 'pTrack', checked: !!(cur && cur.trackBatches) }); const batchBox = el('div', { class: 'form-grid' }, ui.field('Batch number (opening stock)', 'pBatch', f.bNum), ui.field('Manufacturing date', 'pMfg', f.bMfg), ui.field('Expiry date', 'pExpiry', f.bExp));
     const syncTrack = () => { batchBox.style.display = track.checked && !cur ? '' : 'none'; }; track.addEventListener('change', syncTrack); syncTrack();
@@ -1960,7 +1964,7 @@ window.SmartStock.i18n.addPhrases({"Set all costs to purchase price": "ကုန
     const row = (a, b) => el('li', null, el('span', { class: 'muted' }, a), el('span', null, b));
     const costBlock = canCost
       ? el('div', { class: 'cost-box' }, el('ul', { class: 'list' }, row('Purchase price', formatMMK(p.purchasePrice || 0)), row('Margin per unit', formatMMK((p.sellingPrice || 0) - (p.purchasePrice || 0)))), el('h2', { class: 'small', style: 'margin:8px 0' }, 'Purchase price history'), histTable('purchase'), (p.sellingPrice < (p.purchasePrice || 0)) ? ui.badge('Selling price is below purchase cost', 'danger') : null)
-      : el('div', { class: 'cost-box small muted' }, 'Purchase price hidden. ', el('button', { class: 'link-btn', type: 'button', onclick: () => SS.privacy.requestUnlock().then((ok) => { if (ok) openDetails(id, onChange); else openDetails(id, onChange); }) }, 'Show with admin PIN'));
+      : null;
     SS.utils.openModal({ title: p.name, body: el('div', { class: 'wide' }, el('div', { class: 'toolbar' }, thumb, el('div', null, ui.badge(p.status === 'archived' ? 'Archived' : 'Active', p.status === 'archived' ? 'warning' : 'success'), el('div', { class: 'small muted' }, 'SKU ' + p.sku + (p.barcode ? ' · Barcode ' + p.barcode : '')))),
       el('ul', { class: 'list' }, row('Category', cat), row('Brand', p.brand || '—'), row('Unit', SS.inventory.unitOf(p) || '—'), row('Variant', [p.variant && p.variant.size, p.variant && p.variant.color, p.variant && p.variant.model].filter(Boolean).join(' / ') || '—'),
         row('Selling price', formatMMK(p.sellingPrice || 0)), row('Wholesale price', p.wholesalePrice != null ? formatMMK(p.wholesalePrice) : '—'), row('Stock', formatQty(p.stock) + ' ' + SS.inventory.unitOf(p)), row('Last updated', formatDate(p.updatedAt, true))),
@@ -2046,7 +2050,7 @@ window.SmartStock.i18n.addPhrases({"Set all costs to purchase price": "ကုန
         { key: 'stock', label: 'Stock', num: true, sortValue: (p) => Number(p.stock) || 0, render: (p) => formatQty(p.stock) + ' ' + SS.inventory.unitOf(p) },
         { key: 'status', label: 'Status', sortValue: (p) => (p.status === 'archived' ? 'z' : SS.inventory.stockStatus(p)), render: (p) => p.status === 'archived' ? ui.badge('Archived', 'warning') : { out: ui.badge('Out', 'danger'), low: ui.badge('Low', 'warning'), ok: ui.badge('In stock', 'success') }[SS.inventory.stockStatus(p)] },
         { key: 'act', label: '', sortable: false, render: (p) => el('div', { class: 'row-actions' }, el('button', { class: 'btn sm', type: 'button', onclick: () => openForm(p.id, draw) }, 'Edit'),
-          el('button', { class: 'btn xs', type: 'button', onclick: async () => { const a = p.status !== 'archived'; if (a && !(await SS.utils.confirmDialog('Archive product?', `“${p.name}” will be hidden from lists and POS but stays in all past sales and reports.`, 'Archive'))) return; setArchived(p.id, a); draw(); } }, p.status === 'archived' ? 'Restore' : 'Archive')) },
+          SS.auth.ownerOnly(el('button', { class: 'btn xs', type: 'button', onclick: async () => { const a = p.status !== 'archived'; if (a && !(await SS.utils.confirmDialog('Archive product?', `“${p.name}” will be hidden from lists and POS but stays in all past sales and reports.`, 'Archive'))) return; setArchived(p.id, a); draw(); } }, p.status === 'archived' ? 'Restore' : 'Archive'))) },
         { key: 'order', label: 'Order', num: true, sortable: false, render: (p) => el('div', { class: 'order-btns' }, ob('chevron-up', 'Move up', 'up', p), ob('chevron-down', 'Move down', 'down', p)) }] });
       clear(holder); holder.append(table.node);
     }
@@ -2061,7 +2065,7 @@ window.SmartStock.i18n.addPhrases({"Set all costs to purchase price": "ကုန
     root.append(el('div', { class: 'page-head' }, el('div', null, el('h1', null, SS.i18n.t('products')), el('p', null, 'Selling prices only — purchase prices stay hidden here.')),
       el('div', { class: 'btn-row' }, el('button', { class: 'btn primary', type: 'button', onclick: () => openForm(null, draw) }, '+ New product'))),
       el('div', { class: 'toolbar' }, search, catSel, stockSel, archSel),
-      el('div', { class: 'toolbar' }, el('button', { class: 'btn sm', type: 'button', onclick: () => openBulkPrice(selected, draw) }, 'Bulk price update'), el('button', { class: 'btn sm', type: 'button', onclick: () => openBulkStock(selected, draw) }, 'Bulk stock adjust'),
+      el('div', { class: 'toolbar' }, SS.auth.ownerOnly(el('button', { class: 'btn sm', type: 'button', onclick: () => openBulkPrice(selected, draw) }, 'Bulk price update')), el('button', { class: 'btn sm', type: 'button', onclick: () => openBulkStock(selected, draw) }, 'Bulk stock adjust'),
         el('button', { class: 'btn sm', type: 'button', onclick: () => SS.barcode.openLabels(selected.map((id) => raw(id)).filter(Boolean).map(view)) }, 'Print barcode labels'),
         el('button', { class: 'btn sm', type: 'button', onclick: () => (selected.length ? (reorder(selected, 'top'), SS.utils.toast('Moved to the top.', 'success')) : SS.utils.toast('Select products first (use the checkboxes).', 'warning')) }, SS.icons.make('chevrons-up', 16), 'Move selected to top'),
         el('button', { class: 'btn sm', type: 'button', onclick: () => (selected.length ? (reorder(selected, 'bottom'), SS.utils.toast('Moved to the bottom.', 'success')) : SS.utils.toast('Select products first (use the checkboxes).', 'warning')) }, SS.icons.make('chevrons-down', 16), 'Move selected to bottom'), bulkInfo), holder);
@@ -2353,7 +2357,7 @@ window.SmartStock.i18n.addPhrases({"Set all costs to purchase price": "ကုန
       const p = products[l.productId]; const q = qty(l.qty);
       const out = { productId: l.productId, qty: q, discountType: l.discountType === 'pct' ? 'pct' : 'amt', discountValue: Number(l.discountValue) || 0, error: '' };
       if (!p) { out.error = 'Product no longer exists.'; out.productName = '(missing product)'; out.unitPrice = 0; out.gross = 0; out.discountAmount = 0; out.lineTotal = 0; return out; }
-      Object.assign(out, { productName: p.name, sku: p.sku, unit: SS.inventory.unitOf(p), unitKind: p.unit, unitPrice: unitPriceFor(p, level).price, priceTier: unitPriceFor(p, level).tier, stock: SS.inventory.sellable(p) });
+      Object.assign(out, { productName: p.name, sku: p.sku, unit: SS.inventory.unitOf(p), unitKind: p.unit, unitPrice: l.unitPrice != null ? toInt(l.unitPrice) : unitPriceFor(p, level).price, priceTier: l.unitPrice != null ? '' : unitPriceFor(p, level).tier, stock: SS.inventory.sellable(p) });
       out.gross = Math.round(out.unitPrice * q);
       out.discountAmount = discountOf(out.discountType, out.discountValue, out.gross);
       out.lineTotal = out.gross - out.discountAmount;
@@ -2404,12 +2408,13 @@ window.SmartStock.i18n.addPhrases({"Set all costs to purchase price": "ကုန
 
   /* ---------- Completion ---------- */
   function complete(draft, opts) {
-    opts = opts || {};
+    opts = opts || {}; SS.auth.require('sale.create'); const A = opts.actor || SS.auth.actor();
     if (opts.token) { const dup = SS.storage.read('sales').find((s) => s.clientToken === opts.token); if (dup) return { sale: dup, duplicate: true }; }   // duplicate-submission protection
     const settings = SS.settings.get(); const pr = price(Object.assign({}, draft, { customerId: opts.customerId != null ? opts.customerId : draft.customerId }));
     if (!pr.lines.length) throw new Error('The cart is empty.');
     const bad = pr.lines.filter((l) => l.error); if (bad.length) throw new Error(bad.map((l) => `${l.productName}: ${l.error}`).join(' '));
     if (pr.discountError) throw new Error(pr.discountError);
+    { const cap = SS.auth.discountCapPct(); if (pr.discountPct > cap && !opts.skipCap && !SS.auth.consumeApproval(opts.approval)) { const e = new Error('Discount ' + pr.discountPct + '% is above your limit of ' + cap + '%. Owner approval is needed.'); e.code = 'NEEDS_APPROVAL'; throw e; } }
     if (pr.total <= 0) throw new Error('The total must be more than 0 MMK.');
     const method = opts.method || settings.defaultPayment || 'cash';
     if (!METHODS.some((m) => m[0] === method)) throw new Error('Choose a valid payment method.');
@@ -2431,7 +2436,8 @@ window.SmartStock.i18n.addPhrases({"Set all costs to purchase price": "ကုန
         discountAmount: l.discountAmount, lineTotal: l.lineTotal, txnDiscountShare: l.txnDiscountShare, lineNet: l.lineNet, costSnapshot: costOf(products[l.productId]), refundedQty: 0 }));
       let sale = SS.storage.collection.insert('sales', { number, status: 'pending', clientToken: opts.token || '', customerId: customer ? customer.id : '', customerName: customer ? customer.name : 'Walk-in',
         lines, subtotal: pr.subtotal, discountType: pr.discountType, discountValue: pr.discountValue, discountAmount: pr.discountAmount, taxRate: pr.taxRate, taxAmount: pr.taxAmount, total: pr.total,
-        paid, balance, method, received, change, discountPct: pr.discountPct, payments: [], refunds: [], refundedTotal: 0, note: String(opts.note || '').trim() }, 'sal');
+        paid, balance, method, received, change, discountPct: pr.discountPct, payments: [], refunds: [], refundedTotal: 0, note: String(opts.note || '').trim(),
+        staffId: A.staffId, staffName: A.name, staffCode: A.staffCode, byRole: A.role, editOf: opts.editOf || '', editOfNumber: opts.editOfNumber || '' }, 'sal');
       lines.forEach((l) => SS.inventory.adjust({ productId: l.productId, type: 'sale', quantity: l.qty, reason: 'Sale ' + number, relatedId: sale.id, noAudit: true }));
       if (paid > 0) SS.storage.collection.insert('payments', { kind: 'sale_payment', direction: 'in', saleId: sale.id, customerId: customer ? customer.id : '', method, amount: paid }, 'pay');
       if (customer) SS.storage.collection.update('customers', customer.id, { outstandingBalance: toInt(customer.outstandingBalance) + balance, totalPurchases: toInt(customer.totalPurchases) + pr.total, lastSaleApplied: sale.id });
@@ -2485,6 +2491,7 @@ window.SmartStock.i18n.addPhrases({"Set all costs to purchase price": "ကုန
     opts = opts || {};
     const sale = SS.storage.collection.byId('sales', saleId);
     if (!sale || sale.status !== 'completed') throw new Error('Only completed sales can be refunded or cancelled.');
+    SS.auth.assertCanModifySale(sale);
     const reason = String(opts.reason || '').trim(); if (!reason) throw new Error('A reason is required.');
     if (mode === 'cancel') {
       if ((sale.refunds || []).length) throw new Error('This sale already has refunds. Refund the remaining items instead of cancelling.');
@@ -2520,15 +2527,15 @@ window.SmartStock.i18n.addPhrases({"Set all costs to purchase price": "ကုန
   /** Sale as the UI may see it: cost snapshots removed from lines. */
   function view(s) { return Object.assign({}, s, { lines: s.lines.map((l) => { const c = Object.assign({}, l); delete c.costSnapshot; return c; }) }); }
   const statusOf = (s) => {
-    if (s.status === 'cancelled') return ['Cancelled', 'danger']; if (s.status === 'failed') return ['Rolled back', 'warning']; if (s.status === 'pending') return ['Pending', 'info'];
+    if (s.editedTo) return ['Edited (replaced)', 'info']; if (s.status === 'cancelled') return ['Cancelled', 'danger']; if (s.status === 'failed') return ['Rolled back', 'warning']; if (s.status === 'pending') return ['Pending', 'info'];
     if ((s.refundedTotal || 0) > 0) return s.lines.every((l) => qty(l.qty - (l.refundedQty || 0)) === 0) ? ['Refunded', 'danger'] : ['Partly refunded', 'info'];
     return s.balance > 0 ? ['Unpaid balance', 'warning'] : ['Completed', 'success'];
   };
 
   /* ---------- Receipts ---------- */
   const R = {
-    my: { receipt: 'ဘောက်ချာ', no: 'ဘောက်ချာအမှတ်', date: 'ရက်စွဲ', customer: 'ဖောက်သည်', item: 'ကုန်ပစ္စည်း', qty: 'အရေအတွက်', price: 'ဈေးနှုန်း', amount: 'ငွေပမာဏ', subtotal: 'စုစုပေါင်း', discount: 'လျှော့ဈေး', tax: 'အခွန်', total: 'ကျသင့်ငွေ', method: 'ပေးချေမှု', received: 'လက်ခံရရှိငွေ', change: 'ပြန်အမ်းငွေ', balance: 'ကျန်ငွေ', copy: 'မိတ္တူ (ပြန်ထုတ်)', refunded: 'ပြန်အမ်းပြီး', walkin: 'ဆိုင်ဝင်ဝယ်သူ' },
-    en: { receipt: 'Receipt', no: 'Receipt no.', date: 'Date', customer: 'Customer', item: 'Item', qty: 'Qty', price: 'Price', amount: 'Amount', subtotal: 'Subtotal', discount: 'Discount', tax: 'Tax', total: 'Total', method: 'Payment', received: 'Received', change: 'Change', balance: 'Balance due', copy: 'COPY (reprint)', refunded: 'Refunded', walkin: 'Walk-in' }
+    my: { receipt: 'ဘောက်ချာ', no: 'ဘောက်ချာအမှတ်', date: 'ရက်စွဲ', customer: 'ဖောက်သည်', item: 'ကုန်ပစ္စည်း', qty: 'အရေအတွက်', price: 'ဈေးနှုန်း', amount: 'ငွေပမာဏ', staff: 'ဝန်ထမ်း', subtotal: 'စုစုပေါင်း', discount: 'လျှော့ဈေး', tax: 'အခွန်', total: 'ကျသင့်ငွေ', method: 'ပေးချေမှု', received: 'လက်ခံရရှိငွေ', change: 'ပြန်အမ်းငွေ', balance: 'ကျန်ငွေ', copy: 'မိတ္တူ (ပြန်ထုတ်)', refunded: 'ပြန်အမ်းပြီး', walkin: 'ဆိုင်ဝင်ဝယ်သူ' },
+    en: { staff: 'Staff', receipt: 'Receipt', no: 'Receipt no.', date: 'Date', customer: 'Customer', item: 'Item', qty: 'Qty', price: 'Price', amount: 'Amount', subtotal: 'Subtotal', discount: 'Discount', tax: 'Tax', total: 'Total', method: 'Payment', received: 'Received', change: 'Change', balance: 'Balance due', copy: 'COPY (reprint)', refunded: 'Refunded', walkin: 'Walk-in' }
   };
   function receiptNode(sale, size, isCopy) {
     const s = SS.settings.get(); const t = R[SS.i18n.getLang()] || R.my; const kv = (k, v, cls) => el('div', { class: 'r-row ' + (cls || '') }, el('span', null, k), el('span', null, v));
@@ -2541,7 +2548,7 @@ window.SmartStock.i18n.addPhrases({"Set all costs to purchase price": "ကုန
       s.shopLogo ? el('img', { class: 'r-logo', src: s.shopLogo, alt: '' }) : null,
       el('div', { class: 'r-shop' }, s.shopName), s.shopAddress ? el('div', { class: 'r-center' }, s.shopAddress) : null, s.shopPhone ? el('div', { class: 'r-center' }, s.shopPhone) : null,
       el('div', { class: 'r-title' }, t.receipt), isCopy ? el('div', { class: 'r-center r-copy' }, t.copy) : null,
-      kv(t.no, sale.number), kv(t.date, formatDate(sale.createdAt, true)), kv(t.customer, sale.customerId ? sale.customerName : t.walkin),
+      kv(t.no, sale.number), kv(t.date, formatDate(sale.createdAt, true)), kv(t.customer, sale.customerId ? sale.customerName : t.walkin), sale.staffName ? kv(t.staff, sale.staffName + (sale.staffCode ? ' (' + sale.staffCode + ')' : '')) : null,
       el('table', { class: 'r-table' }, el('thead', null, el('tr', null, el('th', null, t.item), el('th', { class: 'num' }, t.qty), el('th', { class: 'num' }, t.price), el('th', { class: 'num' }, t.amount))), el('tbody', null, rows)),
       el('hr'), kv(t.subtotal, formatNumber(sale.subtotal)),
       sale.discountAmount > 0 ? kv(t.discount + (sale.discountType === 'pct' ? ` (${sale.discountValue}%)` : ''), '-' + formatNumber(sale.discountAmount)) : null,
@@ -2578,11 +2585,11 @@ window.SmartStock.i18n.addPhrases({"Set all costs to purchase price": "ကုန
   }
 
   function openDetails(id, onChange) {
-    const sale = SS.storage.collection.byId('sales', id); if (!sale) return; const v = view(sale); const [label, kind] = statusOf(sale);
+    const sale = SS.storage.collection.byId('sales', id); if (!sale) return; if (!SS.auth.canSeeSale(sale)) return SS.utils.toast('You can only open your own sales.', 'warning'); const v = view(sale); const [label, kind] = statusOf(sale);
     const row = (a, b) => el('li', null, el('span', { class: 'muted' }, a), el('span', null, b));
     const canAct = sale.status === 'completed' && sale.lines.some((l) => qty(l.qty - (l.refundedQty || 0)) > 0);
     SS.utils.openModal({ title: sale.number, body: el('div', { class: 'wide' }, el('div', { style: 'margin-bottom:8px' }, ui.badge(label, kind)),
-      el('ul', { class: 'list' }, row('Date', formatDate(sale.createdAt, true)), row('Customer', sale.customerId ? sale.customerName : 'Walk-in'), row('Payment', methodLabel(sale.method)), sale.note ? row('Note', sale.note) : null),
+      el('ul', { class: 'list' }, row('Date', formatDate(sale.createdAt, true)), sale.staffName ? row('Staff', sale.staffName + (sale.staffCode ? ' (' + sale.staffCode + ')' : '')) : null, sale.editOfNumber ? row('Edit of', sale.editOfNumber) : null, sale.editedToNumber ? row('Replaced by', sale.editedToNumber + (sale.editReason ? ' — ' + sale.editReason : '')) : null, row('Customer', sale.customerId ? sale.customerName : 'Walk-in'), row('Payment', methodLabel(sale.method)), sale.note ? row('Note', sale.note) : null),
       el('div', { class: 'table-wrap' }, el('table', null, el('thead', null, el('tr', null, ['Item', 'Qty', 'Price', 'Discount', 'Total'].map((h, i) => el('th', { class: i ? 'num' : '' }, h)))),
         el('tbody', null, v.lines.map((l) => el('tr', null, el('td', null, l.productName, l.refundedQty ? el('span', { class: 'sub' }, formatQty(l.refundedQty) + ' refunded') : null), el('td', { class: 'num' }, formatQty(l.qty)), el('td', { class: 'num' }, formatMMK(l.unitPrice)), el('td', { class: 'num' }, l.discountAmount ? '-' + formatMMK(l.discountAmount) : '—'), el('td', { class: 'num' }, formatMMK(l.lineTotal))))))),
       el('ul', { class: 'list' }, row('Subtotal', formatMMK(sale.subtotal)), sale.discountAmount ? row('Discount', '-' + formatMMK(sale.discountAmount)) : null, sale.taxAmount ? row('Tax (' + sale.taxRate + '%)', formatMMK(sale.taxAmount)) : null, row('Total', formatMMK(sale.total)),
@@ -2590,29 +2597,32 @@ window.SmartStock.i18n.addPhrases({"Set all costs to purchase price": "ကုန
       (sale.refunds || []).length ? el('div', null, el('h2', { class: 'small', style: 'margin:10px 0 4px' }, 'Refund history'), el('ul', { class: 'list' }, sale.refunds.map((r) => el('li', null, el('span', null, formatDate(r.at, true) + ' · ' + r.reason), el('span', null, formatMMK(r.amount)))))) : null,
       sale.cancelReason ? el('p', { class: 'muted small' }, 'Cancelled: ' + sale.cancelReason) : null, sale.failReason ? el('p', { class: 'muted small' }, sale.failReason) : null),
       actions: [{ label: 'Close' }].concat(sale.status === 'completed' || sale.status === 'cancelled' ? [{ label: 'Print receipt', onClick: () => { setTimeout(() => printReceipt(sale, true), 0); } }] : [])
+        .concat(canAct && !(sale.refunds || []).length ? [{ label: 'Edit sale…', onClick: () => { setTimeout(() => openEditDialog(sale, onChange), 0); } }] : [])
         .concat(canAct ? [{ label: 'Refund…', onClick: () => { setTimeout(() => openRefundDialog(sale, onChange), 0); } }] : [])
         .concat(canAct && !(sale.refunds || []).length ? [{ label: 'Cancel sale…', kind: 'danger', onClick: () => { setTimeout(() => openCancelDialog(sale, onChange), 0); } }] : []) });
   }
 
   function historyPage(root) {
-    const st = { search: '', from: '', to: '', method: '', customer: '', status: '' };
+    const st = { search: '', from: '', to: '', method: '', customer: '', status: '', staff: '' };
     const holder = el('div', { class: 'card' });
     function rows() {
       const q = st.search.toLowerCase();
-      return SS.storage.read('sales').filter((s) => s.status !== 'pending').filter((s) => {
+      return SS.storage.read('sales').filter((s) => s.status !== 'pending' && SS.auth.canSeeSale(s)).filter((s) => {
+        if (st.staff && (st.staff === 'owner' ? s.staffId : s.staffId !== st.staff)) return false;
         const day = dayKey(s.createdAt);
         if (st.from && day < st.from) return false; if (st.to && day > st.to) return false;
         if (st.method && s.method !== st.method) return false;
         if (st.customer && (st.customer === 'walkin' ? s.customerId : s.customerId !== st.customer)) return false;
         if (st.status && statusOf(s)[0] !== st.status) return false;
-        return !q || (s.number + ' ' + s.customerName + ' ' + s.lines.map((l) => l.productName).join(' ')).toLowerCase().includes(q);
+        return !q || (s.number + ' ' + (s.staffName || '') + ' ' + s.customerName + ' ' + s.lines.map((l) => l.productName).join(' ')).toLowerCase().includes(q);
       }).reverse().map(view);
     }
     function draw() {
       const t = ui.dataTable({ rows: rows(), pageSize: 15, empty: { title: 'No sales found', hint: 'Completed sales appear here. Change the filters or make a sale in POS.' }, columns: [
-        { key: 'number', label: 'Product', sortValue: (s) => s.lines.map((l) => l.productName).join(' '), render: (s) => { const names = s.lines.map((l) => l.productName).filter(Boolean); const txt = names.length > 3 ? names.slice(0, 3).join(', ') + ' +' + (names.length - 3) : (names.join(', ') || s.number); return el('button', { class: 'link-btn', type: 'button', title: s.number, style: 'text-align:left;white-space:normal;max-width:320px', onclick: () => openDetails(s.id, () => { draw(); }) }, txt); } },
+        { key: 'number', label: 'Product', sortValue: (s) => s.lines.map((l) => l.productName).join(' '), render: (s) => { const names = s.lines.map((l) => l.productName).filter(Boolean); const txt = names.length > 3 ? names.slice(0, 3).join(', ') + ' +' + (names.length - 3) : (names.join(', ') || s.number); return el('span', null, el('button', { class: 'link-btn', type: 'button', title: s.number, style: 'text-align:left;white-space:normal;max-width:320px', onclick: () => openDetails(s.id, () => { draw(); }) }, txt), s.editOfNumber ? el('span', { class: 'sub' }, 'Edit of ' + s.editOfNumber) : null); } },
         { key: 'createdAt', label: 'Time', render: (s) => formatDate(s.createdAt, true) },
         { key: 'customerName', label: 'Customer', render: (s) => (s.customerId ? s.customerName : 'Walk-in') },
+        { key: 'staffName', label: 'Staff', render: (s) => s.staffName || '—' },
         { key: 'items', label: 'Items', num: true, sortValue: (s) => s.lines.length, render: (s) => String(s.lines.length) },
         { key: 'method', label: 'Payment', render: (s) => methodLabel(s.method) },
         { key: 'total', label: 'Total', num: true, render: (s) => formatMMK(s.total) },
@@ -2628,11 +2638,53 @@ window.SmartStock.i18n.addPhrases({"Set all costs to purchase price": "ကုန
       f('hFrom', el('input', { class: 'input', id: 'hFrom', type: 'date', 'aria-label': 'From date' }), 'from'), f('hTo', el('input', { class: 'input', id: 'hTo', type: 'date', 'aria-label': 'To date' }), 'to'),
       f('hMethod', ui.select('hMethod', [['', 'All payment methods']].concat(METHODS.map((m) => [m[0], m[1]])), ''), 'method'),
       f('hCust', ui.select('hCust', [['', 'All customers'], ['walkin', 'Walk-in']].concat(SS.storage.read('customers').map((c) => [c.id, c.name])), ''), 'customer'),
+      SS.auth.isOwner() ? f('hStaff', ui.select('hStaff', [['', 'All staff'], ['owner', 'Owner / before V3']].concat(SS.auth.staff.list().map((x) => [x.id, x.name + ' (' + x.code + ')'])), ''), 'staff') : null,
       f('hStatus', ui.select('hStatus', [['', 'All statuses'], ['Completed', 'Completed'], ['Unpaid balance', 'Unpaid balance'], ['Partly refunded', 'Partly refunded'], ['Refunded', 'Refunded'], ['Cancelled', 'Cancelled'], ['Rolled back', 'Rolled back']], ''), 'status')), holder);
     draw();
   }
 
-  SS.sales = { unitCostOf, METHODS, methodLabel, price, unitPriceFor, levelOf, belowCost, complete, recover, refund, cancel, refundQuote, net, view, statusOf, printReceipt, receiptNode, openDetails, historyPage };
+  /* ---------- Edit a sale = reverse the original + record a corrected sale (financial history is kept) ---------- */
+  function edit(saleId, spec, opts) {
+    opts = opts || {};
+    const sale = SS.storage.collection.byId('sales', saleId);
+    if (!sale || sale.status !== 'completed') throw new Error('Only completed sales can be edited.');
+    SS.auth.assertCanModifySale(sale);
+    if ((sale.refunds || []).length) throw new Error('This sale already has refunds, so it cannot be edited. Refund or cancel the rest instead.');
+    const reason = String(spec.reason || '').trim(); if (!reason) throw new Error('A reason is required.');
+    const lines = (spec.lines || []).filter((l) => qty(l.qty) > 0).map((l) => ({ productId: l.productId, qty: l.qty, unitPrice: l.keepPrice ? l.unitPrice : undefined, discountType: l.discountType || 'amt', discountValue: l.discountValue || 0 }));
+    if (!lines.length) throw new Error('A sale needs at least one item. Use Cancel sale to reverse it completely.');
+    const snap = snapshot();
+    try {
+      cancel(sale.id, { reason: 'Edited: ' + reason, method: sale.method });
+      const same = spec.discountType === sale.discountType && Number(spec.discountValue || 0) === Number(sale.discountValue || 0);
+      const r = complete({ lines, discountType: spec.discountType, discountValue: spec.discountValue }, { customerId: sale.customerId, method: spec.method || sale.method, received: (spec.received === '' || spec.received == null) ? price({ lines, discountType: spec.discountType, discountValue: spec.discountValue }).total : spec.received, token: SS.storage.uid('tok'), note: spec.note != null ? spec.note : sale.note,
+        actor: { staffId: sale.staffId || null, name: sale.staffName || 'Owner', staffCode: sale.staffCode || '', role: sale.byRole || 'owner' }, editOf: sale.id, editOfNumber: sale.number, skipCap: same, approval: opts.approval });
+      SS.storage.collection.update('sales', sale.id, { editedTo: r.sale.id, editedToNumber: r.sale.number, editReason: reason, editedBy: SS.auth.label(), editedAt: Date.now() });
+      SS.audit.record('sale.edited', { type: 'sale', id: sale.id, label: sale.number + ' → ' + r.sale.number }, { total: sale.total, items: sale.lines.length }, { total: r.sale.total, items: r.sale.lines.length, reason });
+      return { sale: r.sale, previous: sale };
+    } catch (e) { rollback(snap); throw e; }
+  }
+
+  function openEditDialog(sale, onDone) {
+    const rows = sale.lines.map((l) => ({ productId: l.productId, name: l.productName, qty: l.qty, unitPrice: l.unitPrice, keepPrice: true, discountType: l.discountType, discountValue: l.discountValue }));
+    const holder = el('div'); const preview = el('p', { class: 'muted small' });
+    const dType = ui.select('edDType', [['amt', 'MMK'], ['pct', '%']], sale.discountType); const dVal = el('input', { class: 'input', id: 'edDVal', type: 'number', min: '0', step: 'any', value: sale.discountValue || '' });
+    const meth = ui.select('edMethod', METHODS.map((m) => [m[0], m[1]]), sale.method); const recv = el('input', { class: 'input', id: 'edRecv', type: 'number', min: '0', step: '1', placeholder: 'Blank = exact total' });
+    const note = el('input', { class: 'input', id: 'edNote', value: sale.note || '' }); const reason = el('input', { class: 'input', id: 'edReason', placeholder: 'e.g. wrong quantity entered' });
+    const products = SS.storage.read('products').filter((p) => p.status !== 'archived'); const addSel = ui.select('edAdd', [['', '— add a product —']].concat(products.map((p) => [p.id, p.name])), '');
+    const spec = () => ({ lines: rows, discountType: dType.value, discountValue: Number(dVal.value) || 0, method: meth.value, received: recv.value, note: note.value, reason: reason.value });
+    const upd = () => { try { const p = price({ lines: rows.filter((r) => qty(r.qty) > 0), discountType: dType.value, discountValue: dVal.value }); preview.textContent = 'New total: ' + formatMMK(p.total) + ' (was ' + formatMMK(sale.total) + '). Stock is corrected automatically.'; } catch (e) { preview.textContent = e.message; } };
+    const draw = () => { clear(holder); holder.append(el('div', { class: 'table-wrap' }, el('table', null, el('thead', null, el('tr', null, el('th', null, 'Item'), el('th', { class: 'num' }, 'Price'), el('th', { class: 'num' }, 'Qty'))),
+      el('tbody', null, rows.map((r) => { const q = el('input', { class: 'input', type: 'number', min: '0', step: 'any', value: r.qty, style: 'width:100px;text-align:right', 'aria-label': 'Quantity of ' + r.name }); q.addEventListener('input', () => { r.qty = q.value; upd(); });
+        return el('tr', null, el('td', null, r.name), el('td', { class: 'num' }, r.keepPrice ? formatMMK(r.unitPrice) : 'current'), el('td', { class: 'num' }, q)); }))))); upd(); };
+    addSel.addEventListener('change', () => { if (addSel.value && !rows.some((r) => r.productId === addSel.value)) { const p = products.find((x) => x.id === addSel.value); rows.push({ productId: p.id, name: p.name, qty: 1, keepPrice: false, discountType: 'amt', discountValue: 0 }); } addSel.value = ''; draw(); });
+    [dType, dVal].forEach((n) => n.addEventListener('input', upd)); draw();
+    SS.utils.openModal({ title: 'Edit ' + sale.number, body: el('div', null, el('p', { class: 'muted small' }, 'The original sale is kept in the history as “Edited (replaced)” and a corrected sale is recorded. Set a quantity to 0 to remove an item.'), holder, addSel, preview,
+      el('div', { class: 'form-grid', style: 'margin-top:10px' }, ui.field('Sale discount type', 'edDType', dType), ui.field('Sale discount', 'edDVal', dVal), ui.field('Payment method', 'edMethod', meth), ui.field('Amount received', 'edRecv', recv)), ui.field('Note', 'edNote', note), ui.field('Reason', 'edReason', reason)),
+      actions: [{ label: SS.i18n.t('cancel') }, { label: 'Save changes', kind: 'primary', onClick: () => { const go = (approval) => { try { const r = edit(sale.id, spec(), { approval }); SS.utils.toast('Sale corrected: ' + r.sale.number, 'success'); onDone(); SS.utils.closeModal(); } catch (e) { if (e.code === 'NEEDS_APPROVAL') { SS.auth.requestOwnerApproval(e.message).then((t) => { if (t) go(t); }); } else SS.utils.toast(e.message, 'error'); } }; go(); return false; } }] });
+  }
+
+  SS.sales = { edit, openEditDialog, unitCostOf, METHODS, methodLabel, price, unitPriceFor, levelOf, belowCost, complete, recover, refund, cancel, refundQuote, net, view, statusOf, printReceipt, receiptNode, openDetails, historyPage };
 })();
 
 ;
@@ -2692,14 +2744,14 @@ window.SmartStock.i18n.addPhrases({"Set all costs to purchase price": "ကုန
       try {
         const method = cart.method || SS.settings.get().defaultPayment || 'cash';
         const received = cart.receivedEdited ? cart.received : priced.total;
-        const { sale, duplicate } = SS.sales.complete(cart, { customerId: cart.customerId, method, received, token: cart.token, note: cart.note });
+        const { sale, duplicate } = SS.sales.complete(cart, { customerId: cart.customerId, method, received, token: cart.token, note: cart.note, approval: cart.approval });
         cart = newCart(); redraw(); drawGrid();
         SS.utils.openModal({ title: duplicate ? 'Sale already recorded' : 'Sale complete', body: el('div', null, el('p', { style: 'font-size:22px;font-weight:650;margin:0' }, formatMMK(sale.total)), el('p', { class: 'muted' }, sale.number),
           sale.change > 0 ? el('p', null, 'Change to give: ', el('strong', null, formatMMK(sale.change))) : null, sale.balance > 0 ? el('p', null, 'Unpaid balance recorded: ', el('strong', null, formatMMK(sale.balance))) : null),
           actions: [{ label: 'New sale' }, { label: 'Print receipt', kind: 'primary', onClick: () => { setTimeout(() => SS.sales.printReceipt(sale, false), 0); } }] });
-      } catch (e) { cart.busy = false; redraw(); SS.utils.toast(e.message, 'error'); }
+      } catch (e) { cart.busy = false; redraw(); if (e.code === 'NEEDS_APPROVAL') SS.auth.requestOwnerApproval(e.message).then((t) => { if (t) { cart.approval = t; checkout(); } }); else SS.utils.toast(e.message, 'error'); }
     };
-    const low = SS.sales.belowCost(priced);
+    const low = SS.auth.isOwner() ? SS.sales.belowCost(priced) : [];
     if (low.length) SS.utils.confirmDialog('Selling below cost', `These items would be sold below their purchase cost: ${low.join(', ')}. Continue?`, 'Sell anyway', true).then((ok) => { if (ok) go(); });
     else go();
   }
@@ -2787,7 +2839,7 @@ window.SmartStock.i18n.addPhrases({"Set all costs to purchase price": "ကုန
     if (e.key === 'F9') { e.preventDefault(); checkout(); }
   });
 
-  SS.pos = { page, addProduct, getCart: () => cart };
+  SS.pos = { page, addProduct, getCart: () => cart, reset() { cart = newCart(); } };
 })();
 
 ;
@@ -3724,7 +3776,7 @@ window.SmartStock.i18n.addPhrases({"Set all costs to purchase price": "ကုန
   SS.finance = { expiryReport, salesSummary, profit, valuation, turnover, slowMoving, receivables, payables, cashFlow, discountsRefunds, reconcile, salesTrend, productSales, categorySales, purchaseReport, expenseReport, movementReport, stocktakeReport };
 
   /* ================= Reports page ================= */
-  const TABS = [['overview', 'Overview'], ['sales', 'Sales'], ['profit', 'Profit'], ['inventory', 'Inventory'], ['purchases', 'Purchases'], ['movements', 'Stock movements'], ['stocktake', 'Stocktake'], ['expiry', 'Expiry'], ['receivables', 'Receivables'], ['payables', 'Payables'], ['cashflow', 'Cash flow'], ['reconcile', 'Reconciliation'], ['discounts', 'Discounts & refunds']];
+  const TABS = [['overview', 'Overview'], ['sales', 'Sales'], ['profit', 'Profit'], ['inventory', 'Inventory'], ['purchases', 'Purchases'], ['movements', 'Stock movements'], ['stocktake', 'Stocktake'], ['expiry', 'Expiry'], ['receivables', 'Receivables'], ['payables', 'Payables'], ['cashflow', 'Cash flow'], ['reconcile', 'Reconciliation'], ['discounts', 'Discounts & refunds'], ['staff', 'Staff performance']];
   const PRESETS = [['today', 'Today'], ['yesterday', 'Yesterday'], ['last7', 'Last 7 days'], ['last30', 'Last 30 days'], ['this_month', 'This month'], ['prev_month', 'Previous month'], ['custom', 'Custom']];
   const st = { preset: 'this_month', from: null, to: null };
   const METHOD = (m) => (SS.sales.methodLabel ? SS.sales.methodLabel(m) : m);
@@ -3745,7 +3797,7 @@ window.SmartStock.i18n.addPhrases({"Set all costs to purchase price": "ကုန
           stat('Revenue (sales, no tax)', num(s.revenue), s.count + ' sale(s) · average ' + num(s.average)),
           stat('Cash & payments received', num(cf.total.in), 'Money that actually came in (all methods)'),
           p.locked ? stat('Profit', '— hidden —', 'Needs the admin PIN') : stat('Gross profit', num(p.gross), 'Margin ' + p.margin + '%'),
-          p.locked ? null : stat('Operating profit', signed(p.operating), 'Gross profit − expenses ' + num(p.expenses)),
+          p.locked ? null : stat('Net profit', signed(p.operating), 'Gross profit − expenses ' + num(p.expenses)),
           stat('Expenses', num(s.expenses), 'Operating costs, not stock purchases'),
           stat('Net money movement', signed(cf.total.net), 'Received ' + num(cf.total.in) + ' − paid out ' + num(cf.total.out)))),
         card('Right now', grid(
@@ -3855,6 +3907,17 @@ window.SmartStock.i18n.addPhrases({"Set all costs to purchase price": "ကုန
           c.ok ? null : el('ul', { class: 'small muted' }, c.issues.slice(0, 20).map((i) => el('li', null, i)), c.issues.length > 20 ? el('li', null, '… and ' + (c.issues.length - 20) + ' more') : null))))),
         el('p', { class: 'small muted' }, 'Checked ' + SS.utils.formatDate(x.ranAt, true) + '. Reconciliation only reports; it never edits records.'));
     },
+    staff(r) {
+      const by = {}; const row = (k, n) => by[k] || (by[k] = { name: n, sales: 0, revenue: 0, discounts: 0, gross: 0, cancelled: 0 });
+      SS.storage.read('sales').forEach((s) => { if (!inR(s.createdAt, r)) return; const k = s.staffId || 'owner', n = s.staffName || 'Owner / before V3';
+        if (s.status === 'completed') { const x = row(k, n), nt = SS.sales.net(s); x.sales++; x.revenue += nt.revenue; x.gross += nt.revenue - nt.cogs; x.discounts += (s.discountAmount || 0) + sum(s.lines || [], (l) => l.discountAmount || 0); }
+        else if (s.status === 'cancelled') row(k, n).cancelled++; });
+      const rows = Object.values(by).sort((a, b) => b.revenue - a.revenue);
+      return el('div', null, card('Staff performance', rows.length ? SS.charts.bar({ labels: rows.map((x) => x.name), series: [{ name: 'Revenue', values: rows.map((x) => x.revenue) }], label: 'Revenue by staff member' }) : el('div', { class: 'empty' }, el('strong', null, 'No sales in this period'))),
+        card('By staff member', table([{ key: 'name', label: 'Staff', sortValue: (x) => x.name }, { key: 'sales', label: 'Sales', num: true, sortValue: (x) => x.sales, render: (x) => String(x.sales) }, { key: 'revenue', label: 'Revenue', num: true, sortValue: (x) => x.revenue, render: (x) => num(x.revenue) },
+          { key: 'avg', label: 'Average sale', num: true, sortValue: (x) => (x.sales ? x.revenue / x.sales : 0), render: (x) => num(x.sales ? Math.round(x.revenue / x.sales) : 0) }, { key: 'discounts', label: 'Discounts given', num: true, sortValue: (x) => x.discounts, render: (x) => num(x.discounts) },
+          { key: 'gross', label: 'Gross profit', num: true, sortValue: (x) => x.gross, render: (x) => num(x.gross) }, { key: 'cancelled', label: 'Cancelled / edited', num: true, sortValue: (x) => x.cancelled, render: (x) => String(x.cancelled) }], rows, 'No sales in this period')));
+    },
     discounts(r) {
       const d = discountsRefunds(r);
       return el('div', null, card('Discounts', grid(stat('Total discounts given', num(d.discounts), d.discountPct + '% of gross sales'), stat('Item discounts', num(d.lineDiscounts)), stat('Whole-sale discounts', num(d.saleDiscounts)), stat('Sales with a discount', String(d.discountedSales)))),
@@ -3882,6 +3945,7 @@ window.SmartStock.i18n.addPhrases({"Set all costs to purchase price": "ကုန
     cashflow(r) { return { header: ['Date', 'Received (MMK)', 'Paid out (MMK)', 'Net (MMK)'], rows: cashFlow(r).daily.map((d) => [d.date, d.in, d.out, d.net]) }; },
     expiry() { return { header: ['Product', 'Batch', 'Expiry', 'Quantity', 'Retail value (MMK)', 'Status'], rows: expiryReport().rows.map((r) => [r.product, r.batch, r.expiry, r.qty, r.retail, r.status]) }; },
     reconcile() { const x = reconcile(); return { header: ['Check', 'Result', 'Detail'], rows: x.checks.flatMap((c) => (c.ok ? [[c.label, 'OK', '']] : c.issues.map((i) => [c.label, 'Issue', i]))) }; },
+    staff(r) { const by = {}; SS.storage.read('sales').forEach((s) => { if (s.status !== 'completed' || !inR(s.createdAt, r)) return; const k = s.staffName || 'Owner / before V3'; const x = by[k] || (by[k] = [0, 0]); x[0]++; x[1] += SS.sales.net(s).revenue; }); return { header: ['Staff', 'Sales', 'Revenue (MMK)'], rows: Object.entries(by).map(([k, v]) => [k, v[0], v[1]]) }; },
     discounts(r) { const d = discountsRefunds(r); return { header: ['Sale', 'Date', 'Type', 'Amount (MMK)', 'Paid back (MMK)', 'Reason'], rows: d.refunds.map((x) => [x.number, when(x.at), x.type, x.amount, x.cashOut, x.reason]) }; }
   };
   function exportCsv(tab, r) {
@@ -3969,6 +4033,7 @@ window.SmartStock.i18n.addPhrases({"Set all costs to purchase price": "ကုန
     if (!data || typeof data !== 'object' || Array.isArray(data)) return ['The file has no data section.'];
     keys.forEach((k) => {
       const v = data[k];
+      if (v === undefined && k === 'staff') return;   // backups made before V3 have no staff list
       if (v === undefined) { errors.push(`The "${k}" section is missing — the file is incomplete.`); return; }
       if (isColl(k) ? !Array.isArray(v) : !(v && typeof v === 'object' && !Array.isArray(v))) { errors.push(`The "${k}" section has the wrong type.`); return; }
       if (!isColl(k)) return;
@@ -3997,9 +4062,11 @@ window.SmartStock.i18n.addPhrases({"Set all costs to purchase price": "ကုန
   }
   /** Builds and self-checks the backup. Returns {text, bytes, counts, records, imageCount, note}. Throws a clear Error on failure. */
   async function build(selected) {
+    SS.auth.require('backup.manage');
     const full = isFullSelection(selected); const keys = full ? KEYS() : keysOfGroups(selected);
     if (!keys.length) throw new Error('Choose at least one kind of data to back up.');
     const snap = SS.storage.exportAll(); const all = clone(snap.data); const data = {}; keys.forEach((k) => { data[k] = all[k]; });
+    if (data.settings) delete data.settings.auth; if (data.meta) { delete data.meta.sessions; delete data.meta.loginGuard; }   // password hashes and sessions never leave the browser
     const errs = validateData(data, keys); if (errs.length) throw new Error('Your stored data failed validation, so no backup was made: ' + errs.slice(0, 3).join(' '));
     const wantImages = full || keys.includes('products');   // images belong to products
     const { images, note } = wantImages ? await collectImages() : { images: null, note: '' }; const counts = countsOf(data, keys);
@@ -4098,7 +4165,7 @@ window.SmartStock.i18n.addPhrases({"Set all costs to purchase price": "ကုန
   function hasUndo() { return SS.storage.hasAux(PRE); }
   /** Replaces all data with the backup. opts.safetyConfirmed must be true (a backup of the current data was already saved). */
   async function restore(obj, opts) {
-    opts = opts || {}; if (!opts.safetyConfirmed) throw new Error('Save a backup of your current data first.');
+    SS.auth.require('backup.manage'); opts = opts || {}; if (!opts.safetyConfirmed) throw new Error('Save a backup of your current data first.');
     const v = await validate(obj, { internal: !!opts.internal }); if (!v.ok) throw new Error('This backup cannot be restored: ' + v.errors[0]);
     if (obj.partial) return restorePartial(obj, v, opts);
     let internalCopy = false;
@@ -4106,6 +4173,9 @@ window.SmartStock.i18n.addPhrases({"Set all costs to purchase price": "ကုန
     const db = clone(obj.data);
     try { SS.storage.migrateDb(db, obj.schemaVersion, SS.storage.SCHEMA_VERSION); } catch (e) { throw new Error('The backup could not be upgraded: ' + e.message); }
     db.meta = Object.assign({}, db.meta, { schemaVersion: SS.storage.SCHEMA_VERSION });
+    { const curMeta = SS.storage.object.get('meta'); db.meta.sessions = curMeta.sessions || {}; db.meta.loginGuard = curMeta.loginGuard;   // keep passwords, sessions and staff of THIS computer
+      db.settings = Object.assign({}, db.settings); const ca = SS.storage.object.get('settings').auth; if (ca) db.settings.auth = ca; else delete db.settings.auth;
+      const cs = SS.storage.read('staff'); if (Array.isArray(db.staff)) { const have = new Set(db.staff.map((s) => s.id)); cs.forEach((s) => { if (!have.has(s.id)) db.staff.push(s); }); } else db.staff = cs.slice(); }
     const want = await checksum(db); const snap = SS.storage.snapshot(KEYS());
     try {
       SS.storage.replaceAll(db);
@@ -4315,7 +4385,8 @@ window.SmartStock.i18n.addPhrases({"Set all costs to purchase price": "ကုန
     else if (lb && Date.now() - lb.at > 7 * 864e5) add({ key: 'backup:' + dayKey(lb.at), type: 'system', level: 'warning', title: 'Last backup was ' + (SS.utils.daysBetween(dayKey(lb.at), today) - 1) + ' days ago', detail: 'Make a fresh backup so recent sales are safe.', at: lb.at, href: '#/backup' });
     const rc = SS.finance ? SS.finance.reconcile() : { issueCount: 0 };
     if (rc.issueCount) add({ key: 'recon:' + rc.issueCount, type: 'system', level: 'danger', title: 'Reconciliation found ' + rc.issueCount + ' mismatch(es)', detail: 'Some balances, payments or stock do not agree.', at: rc.ranAt, href: '#/reports/reconcile' });
-    return out.sort((a, b) => (b.at || 0) - (a.at || 0));
+    const sorted = out.sort((a, b) => (b.at || 0) - (a.at || 0));
+    return SS.auth.isOwner() ? sorted : sorted.filter((a) => a.type === 'stock');
   }
 
   const stateMap = () => Object.fromEntries(SS.storage.read('notifications').map((n) => [n.id, n]));
@@ -4462,7 +4533,28 @@ window.SmartStock.i18n.addPhrases({"Set all costs to purchase price": "ကုန
   }
   const unlockBtn = (text) => el('button', { class: 'btn sm', type: 'button', onclick: () => SS.privacy.requestUnlock().then((ok) => ok && SS.app.refresh()) }, text);
 
+  function pendingCost() { if (!SS.auth.isOwner()) return []; const n = SS.storage.read('products').filter((p) => p.costPending && p.status !== 'archived').length;
+    return n ? [el('div', { class: 'notice' }, n + ' product(s) added by staff have no purchase price yet, so their profit is not counted correctly. Open Products and set the purchase price.', ' ', el('a', { href: '#/products', class: 'link-btn' }, 'Open Products'))] : []; }
+
+  /* Staff dashboard: same cards, but only stock levels and the signed-in person's own sales (no costs, profit or business-wide figures). */
+  function renderStaff(root) {
+    const A = SS.auth.actor(); const today = dayKey(Date.now()); const active = SS.storage.read('products').filter((p) => p.status !== 'archived');
+    const mine = SS.storage.read('sales').filter((s) => s.status === 'completed' && s.staffId === A.staffId); const td = mine.filter((s) => dayKey(s.createdAt) === today);
+    const low = SS.settings.get().lowStockThreshold; const lowL = active.filter((p) => (Number(p.stock) || 0) > 0 && (Number(p.stock) || 0) <= (p.lowStockThreshold != null ? toInt(p.lowStockThreshold) : low)); const out = active.filter((p) => (Number(p.stock) || 0) <= 0);
+    const amt = (a) => a.reduce((x, s) => x + s.total - (s.refundedTotal || 0), 0);
+    const kpis = el('div', { class: 'kpi-grid' },
+      kpi({ label: 'Total products', value: formatNumber(active.length), icon: 'package', tone: 'green', foot: el('span', null, formatNumber(active.reduce((a, p) => a + (Number(p.stock) || 0), 0)) + ' units in stock') }),
+      kpi({ label: 'My sales today', value: formatMMK(amt(td)), icon: 'shopping-cart', tone: 'green', foot: el('span', null, formatNumber(td.length) + ' sale(s)') }),
+      kpi({ label: 'Low stock products', value: formatNumber(lowL.length + out.length), icon: 'triangle-alert', tone: 'amber', foot: [el('span', null, formatNumber(out.length) + ' out of stock'), el('a', { href: '#/inventory', class: 'link-btn' }, 'View inventory')] }));
+    const lowOut = lowL.length || out.length ? list(lowL.slice(0, 6).map((p) => el('li', null, el('span', null, p.name), el('span', { class: 'badge warning' }, formatNumber(p.stock) + ' left'))).concat(out.slice(0, 6).map((p) => el('li', null, el('span', null, p.name), el('span', { class: 'badge danger' }, 'Out'))))) : empty('Nothing running low', 'No out-of-stock products');
+    const recent = mine.slice(-5).reverse();
+    root.append(el('div', { class: 'page-head' }, el('div', null, el('h1', null, t('dashboard')), el('p', null, `${SS.settings.get().shopName} · ${A.name} (${A.staffCode}) · ${SS.utils.formatDate(Date.now())}`)), el('a', { class: 'btn primary', href: '#/sales' }, 'Point of sale')), kpis,
+      el('div', { class: 'grid' }, el('div', { class: 'col-6' }, card('Low & out of stock', lowOut)),
+        el('div', { class: 'col-6' }, card('My recent sales', recent.length ? list(recent.map((s) => el('li', null, el('span', null, s.number + ' · ' + SS.utils.formatDate(s.createdAt, true)), el('span', { class: 'num' }, formatMMK(s.total))))) : empty('No sales yet', 'Your sales will appear here.')))));
+  }
+
   function render(root) {
+    if (!SS.auth.isOwner()) return renderStaff(root);
     const m = compute();
     const today = dayKey(Date.now()), monthStart = today.slice(0, 8) + '01';
     const scanFrom = monthStart < addDays(today, -55) ? monthStart : addDays(today, -55);
@@ -4499,7 +4591,7 @@ window.SmartStock.i18n.addPhrases({"Set all costs to purchase price": "ကုန
         stat(periodLabel + ' sales', formatMMK(m.revenue), 'Revenue (net of discounts)', true),
         stat(periodLabel + ' gross profit', unlocked ? formatMMK(m.gross) : '— hidden —', unlocked ? 'Revenue − cost of goods sold' : 'Needs the admin PIN (Reports → Profit)'),
         stat(periodLabel + ' expenses', formatMMK(m.expenses), 'Operating expenses only'),
-        stat(periodLabel + ' operating profit (est.)', unlocked ? formatMMK(m.operating) : '— hidden —', unlocked ? 'Gross profit − expenses' : 'Needs the admin PIN (Reports → Profit)')));
+        stat(periodLabel + ' net profit', unlocked ? formatMMK(m.operating) : '— hidden —', unlocked ? 'Gross profit − expenses' : 'Needs the admin PIN (Reports → Profit)')));
 
     /* Sales overview: the selected period (a single day shows the 7 days up to it) */
     let end = m.range[1], start = m.range[0];
@@ -4543,7 +4635,7 @@ window.SmartStock.i18n.addPhrases({"Set all costs to purchase price": "ကုန
 
     root.append(
       el('div', { class: 'page-head' }, el('div', null, el('h1', null, t('dashboard')), el('p', null, `${SS.settings.get().shopName} · ${SS.utils.formatDate(Date.now())}`)), el('div', null, filters, custom)),
-      kpis, summary,
+      ...pendingCost(), kpis, summary,
       el('div', { class: 'grid' },
         el('div', { class: 'col-8' }, card('Sales overview', overview, '', start === end ? start : start + ' → ' + end)),
         el('div', { class: 'col-4' }, card('Product category distribution', cats)),
@@ -4600,6 +4692,450 @@ window.SmartStock.i18n.addPhrases({"Set all costs to purchase price": "ကုန
   const canInstall = () => !!deferred;
   async function install() { if (!deferred) return false; deferred.prompt(); const r = await deferred.userChoice; deferred = null; return r.outcome === 'accepted'; }
   SS.pwa = { supported, enabled, enable, disable, status, start, canInstall, install };
+})();
+
+/* SmartStock — auth.js (V3: Owner & Staff)
+ * Authentication, sessions, permissions, staff register, login screens, staff management page.
+ *
+ * SECURITY MODEL (read this): SmartStock is a browser-only app (data lives in this browser's IndexedDB), so there is no
+ * server to enforce rules. What this module does:
+ *   - passwords are never stored: PBKDF2-SHA256 (150,000 rounds, random salt) hashes only;
+ *   - a session is a random token (kept in sessionStorage, so closing the tab signs out); only its SHA-256 is stored
+ *     with an expiry, and idle sessions expire;
+ *   - every write to storage passes ONE guard (SS.storage.setGuard) that checks the signed-in role, so a Staff session
+ *     cannot change expenses, purchases, settings, other staff's sales, costs, etc. even if a button were reachable;
+ *     services (sales, products, inventory, backup) also call SS.auth.require();
+ *   - repeated wrong passwords are slowed down.
+ * LIMIT: anyone who can open this browser's DevTools on this computer can still read the stored data or bypass the
+ * checks. That cannot be fixed without a real server. Keep the computer physically controlled.
+ */
+(function () {
+  'use strict';
+  const SS = (window.SmartStock = window.SmartStock || {});
+  const { el, clear } = SS.utils; const ui = SS.ui;
+  const ITER = 150000, SKEY = 'smartstock:session';
+  const OWNER_PW_MIN = 8, STAFF_PW_MIN = 6;
+  const STAFF_ROUTES = ['dashboard', 'products', 'inventory', 'sales', 'notifications'];
+  const STAFF_PERMS = new Set(['dashboard.staff', 'product.view', 'product.create', 'product.edit_basic', 'stock.adjust', 'pos.use', 'sale.create', 'receipt.print', 'sale.view_own', 'sale.edit_own', 'sale.reverse_own', 'discount.limited', 'customer.add']);
+  const STAFF_SETTING_PREFS = ['theme', 'language', 'sidebarCollapsed', 'receiptSize'];
+
+  let sysDepth = 0, session = null, staffStage = 0, lastTouch = 0, lastPersist = 0, timer = null; const approvals = new Map();
+  const listeners = new Set();
+
+  /* ---------- crypto helpers ---------- */
+  const hex = (buf) => Array.from(new Uint8Array(buf), (b) => b.toString(16).padStart(2, '0')).join('');
+  const unhex = (h) => new Uint8Array(h.match(/../g).map((x) => parseInt(x, 16)));
+  const rnd = (n) => hex(crypto.getRandomValues(new Uint8Array(n)));
+  const needCrypto = () => { if (!(window.crypto && crypto.subtle)) throw new Error('Secure passwords need a secure (https) page. This browser context cannot do it.'); };
+  async function sha(s) { needCrypto(); return hex(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(s))); }
+  async function derive(pw, salt, iter) {
+    needCrypto(); const k = await crypto.subtle.importKey('raw', new TextEncoder().encode(String(pw)), 'PBKDF2', false, ['deriveBits']);
+    return hex(await crypto.subtle.deriveBits({ name: 'PBKDF2', hash: 'SHA-256', salt: unhex(salt), iterations: iter }, k, 256));
+  }
+  async function makeCred(pw) { const salt = rnd(16); return { alg: 'PBKDF2-SHA256', iter: ITER, salt, hash: await derive(pw, salt, ITER) }; }
+  function ctEq(a, b) { if (a.length !== b.length) return false; let d = 0; for (let i = 0; i < a.length; i++) d |= a.charCodeAt(i) ^ b.charCodeAt(i); return d === 0; }
+  async function checkCred(pw, c) { if (!c || !c.hash) return false; return ctEq(await derive(pw, c.salt, c.iter || ITER), c.hash); }
+
+  /* ---------- system bypass (boot, login, recovery) ---------- */
+  function system(fn) {
+    sysDepth++;
+    try { const r = fn(); if (r && typeof r.then === 'function') return r.finally(() => { sysDepth--; }); sysDepth--; return r; }
+    catch (e) { sysDepth--; throw e; }
+  }
+
+  /* ---------- config & data ---------- */
+  const cfg = () => (SS.storage.object.get('settings').auth || {});
+  function saveCfg(p) { system(() => SS.storage.object.patch('settings', { auth: Object.assign({}, cfg(), p) })); }
+  const staffList = () => SS.storage.read('staff');
+  const staffById = (id) => staffList().find((s) => s.id === id) || null;
+  const rules = () => { const c = cfg(); return { maxDiscountPct: c.staffMaxDiscountPct != null ? Number(c.staffMaxDiscountPct) : 10, editPrice: !!c.staffEditPrice, windowHrs: Number(c.staffEditWindowHrs) || 0, timeoutMin: Number(c.timeoutMin) || 30 }; };
+
+  /* ---------- session ---------- */
+  function me() {
+    if (!session) return null;
+    if (Date.now() > session.exp) return null;
+    if (session.role === 'staff') { const s = staffById(session.staffId); if (!s || s.status !== 'active') return null; }
+    return session;
+  }
+  const isSignedIn = () => !!me();
+  const role = () => { const s = me(); return s ? s.role : null; };
+  const isOwner = () => role() === 'owner';
+  function actor() {
+    const s = me(); if (!s) return { role: 'system', staffId: null, staffCode: '', name: 'System' };
+    if (s.role === 'owner') return { role: 'owner', staffId: null, staffCode: '', name: 'Owner' };
+    return { role: 'staff', staffId: s.staffId, staffCode: s.staffCode, name: s.staffName };
+  }
+  function label() { const a = actor(); return a.role === 'staff' ? a.name + ' (' + a.staffCode + ')' : a.name; }
+  function actorBrief() { const a = actor(); return { role: a.role, staffId: a.staffId, staffCode: a.staffCode, name: a.name }; }
+
+  function can(perm) {
+    const s = me(); if (!s) return false;
+    if (s.role === 'owner') return true;
+    if (perm === 'product.edit_price') return rules().editPrice;
+    return STAFF_PERMS.has(perm);
+  }
+  function denied(what) { const e = new Error('Permission denied: ' + (what || 'this action') + ' is for the Owner only.'); e.code = 'DENIED'; return e; }
+  function logDenied(what) { try { system(() => SS.audit.record('auth.denied', { type: 'permission', id: String(what), label: String(what) })); } catch (e) { /* ignore */ } }
+  function require_(perm) { if (!can(perm)) { logDenied(perm); throw denied(perm); } }
+  function canRoute(id) { const s = me(); if (!s) return false; return s.role === 'owner' || STAFF_ROUTES.includes(id); }
+  function requireStock(type) {
+    if (['sale', 'customer_return'].includes(type)) { if (!can('sale.create') && !can('sale.reverse_own')) throw denied('selling'); return; }
+    if (['purchase', 'stocktake', 'supplier_return'].includes(type)) { if (!isOwner()) throw denied('stock ' + type); return; }
+    require_('stock.adjust');
+  }
+  function canSeeSale(s) { const m = me(); if (!m) return false; if (m.role === 'owner') return true; return !!s && s.staffId === m.staffId; }
+  function assertCanModifySale(sale) {
+    const m = me(); if (!m) throw denied('changing sales'); if (m.role === 'owner') return;
+    if (!can('sale.reverse_own')) throw denied('changing sales');
+    if (sale.staffId !== m.staffId) { logDenied('sale.other_staff'); throw new Error('You can only change your own sales.'); }
+    const w = rules().windowHrs; if (w > 0 && Date.now() - sale.createdAt > w * 3600e3) throw new Error('Staff can only change their own sales within ' + w + ' hour(s). Ask the Owner.');
+  }
+  const discountCapPct = () => (isOwner() ? 100 : rules().maxDiscountPct);
+
+  /* ---------- storage guard (the single chokepoint for writes) ---------- */
+  const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+  const costNorm = (p) => (p.avgCost != null ? p.avgCost : (p.purchasePrice || 0));
+  function recordDiff(prev, next, onChanged, allowRemove) {
+    const pm = new Map(prev.map((r) => [r.id, r]));
+    if (!allowRemove && next.length < prev.length) { const nm = new Set(next.map((r) => r.id)); if (prev.some((r) => !nm.has(r.id))) throw denied('deleting records'); }
+    next.forEach((r) => { const o = pm.get(r.id); if (o !== r) onChanged(o || null, r); });
+  }
+  function staffGuard(key, next, prev) {
+    const m = me();
+    switch (key) {
+      case 'products': {
+        const edit = rules().editPrice;
+        recordDiff(prev, next, (o, r) => {
+          if (!o) { if ((r.purchasePrice || 0) || costNorm(r) || r.status === 'archived') throw denied('setting purchase prices'); return; }
+          if ((o.purchasePrice || 0) !== (r.purchasePrice || 0) || costNorm(o) !== costNorm(r)) throw denied('changing purchase prices');
+          if (o.status !== r.status) throw denied('archiving products');
+          if (!edit && o.sellingPrice !== r.sellingPrice) throw denied('changing selling prices');
+        });
+        return;
+      }
+      case 'sales':
+        recordDiff(prev, next, (o, r) => {
+          if (!o) { if (r.staffId !== m.staffId) throw denied('recording sales for someone else'); return; }
+          if (o.staffId !== m.staffId || r.staffId !== o.staffId) throw denied("changing another person's sale");
+        });
+        return;
+      case 'customers':
+        recordDiff(prev, next, (o, r) => {
+          if (!o) return;
+          const a = Object.assign({}, o), b = Object.assign({}, r); ['outstandingBalance', 'totalPurchases', 'lastSaleApplied', 'updatedAt'].forEach((k) => { delete a[k]; delete b[k]; });
+          if (!same(a, b)) throw denied('editing customers');
+        });
+        return;
+      case 'payments': case 'stockMovements':
+        if (next.length < prev.length || prev.some((r, i) => next[i] !== r)) throw denied('changing financial history');
+        return;
+      case 'auditLogs': if (next.length < Math.min(prev.length, 4990)) throw denied('changing the activity log'); return;
+      case 'notifications': return;
+      case 'settings': {
+        const keys = new Set(Object.keys(prev).concat(Object.keys(next)));
+        keys.forEach((k) => { if (!STAFF_SETTING_PREFS.includes(k) && !same(prev[k], next[k])) throw denied('changing settings'); });
+        return;
+      }
+      case 'meta': {
+        const keys = new Set(Object.keys(prev).concat(Object.keys(next)));
+        keys.forEach((k) => { if (k !== 'counters' && !same(prev[k], next[k])) throw denied('changing system data'); });
+        return;
+      }
+      default: throw denied('changing ' + key);
+    }
+  }
+  function guard(key, next, prev, opts) {
+    if (sysDepth > 0) return;
+    const m = me();
+    if (!m) throw new Error('Please sign in first.');
+    if (m.role === 'owner') return;
+    if (opts && opts.replace) throw denied('restoring data');
+    staffGuard(key, next, prev);
+  }
+
+  /* ---------- rate limit ---------- */
+  function guardState() { return SS.storage.object.get('meta').loginGuard || { fails: 0, lockedUntil: 0 }; }
+  function setGuardState(g) { system(() => SS.storage.object.patch('meta', { loginGuard: g })); }
+  function lockedFor() { const g = guardState(); return Math.max(0, Math.ceil((g.lockedUntil - Date.now()) / 1000)); }
+  function failed() {
+    const g = guardState(); const fails = (g.fails || 0) + 1; let lockedUntil = 0;
+    if (fails >= 5) lockedUntil = Date.now() + Math.min(900, 30 * Math.pow(2, Math.floor(fails / 5) - 1)) * 1000;
+    setGuardState({ fails, lockedUntil });
+  }
+  const succeeded = () => { if (guardState().fails) setGuardState({ fails: 0, lockedUntil: 0 }); };
+  function audit(type, rel, prev, next) { system(() => SS.audit.record(type, rel, prev, next)); }
+
+  /* ---------- sessions ---------- */
+  async function startSession(r, staff) {
+    const token = rnd(32), h = await sha(token), now = Date.now(); const tmo = rules().timeoutMin * 60000;
+    const rec = { role: r, staffId: staff ? staff.id : null, createdAt: now, exp: now + tmo };
+    system(() => {
+      const meta = SS.storage.object.get('meta'); const all = Object.assign({}, meta.sessions);
+      Object.keys(all).forEach((k) => { if (all[k].exp < now) delete all[k]; }); all[h] = rec;
+      SS.storage.object.patch('meta', { sessions: all });
+    });
+    try { sessionStorage.setItem(SKEY, token); } catch (e) { /* ignore */ }
+    session = Object.assign({ token, hash: h, staffCode: staff ? staff.code : '', staffName: staff ? staff.name : '' }, rec);
+    staffStage = 0; lastTouch = lastPersist = now;
+    audit('auth.login', { type: 'user', id: staff ? staff.code : 'owner', label: staff ? staff.name : 'Owner' });
+    if (staff) system(() => SS.storage.collection.update('staff', staff.id, { lastLoginAt: now }));
+    startTimer(); loggedIn();
+  }
+  async function restoreSession() {
+    let token = null; try { token = sessionStorage.getItem(SKEY); } catch (e) { /* ignore */ }
+    if (!token) return false;
+    try {
+      const h = await sha(token); const rec = (SS.storage.object.get('meta').sessions || {})[h];
+      if (!rec || rec.exp < Date.now()) return false;
+      let st = null; if (rec.role === 'staff') { st = staffById(rec.staffId); if (!st || st.status !== 'active') return false; }
+      session = Object.assign({ token, hash: h, staffCode: st ? st.code : '', staffName: st ? st.name : '' }, rec); startTimer(); return true;
+    } catch (e) { return false; }
+  }
+  function touch() {
+    if (!session) return; const now = Date.now(); if (now - lastTouch < 10000) return; lastTouch = now;
+    session.exp = now + rules().timeoutMin * 60000;
+    if (now - lastPersist > 60000) { lastPersist = now; system(() => { const meta = SS.storage.object.get('meta'); const all = Object.assign({}, meta.sessions); if (all[session.hash]) { all[session.hash] = Object.assign({}, all[session.hash], { exp: session.exp }); SS.storage.object.patch('meta', { sessions: all }); } }); }
+  }
+  function startTimer() {
+    if (timer) return;
+    ['pointerdown', 'keydown'].forEach((ev) => document.addEventListener(ev, touch, true));
+    timer = setInterval(() => { if (session && !me()) logout('timeout'); }, 15000);
+  }
+  function endSession(reason) {
+    if (!session) return; const a = actor();
+    system(() => {
+      SS.audit.record(reason === 'timeout' ? 'auth.timeout' : 'auth.logout', { type: 'user', id: a.staffCode || 'owner', label: a.name });
+      const meta = SS.storage.object.get('meta'); const all = Object.assign({}, meta.sessions); delete all[session.hash]; SS.storage.object.patch('meta', { sessions: all });
+    });
+    try { sessionStorage.removeItem(SKEY); } catch (e) { /* ignore */ }
+    session = null; approvals.clear();
+  }
+  function wipeScreen() {
+    try { SS.utils.closeModal(); } catch (e) { /* ignore */ }
+    const m = document.getElementById('main'); if (m) clear(m);
+    if (SS.pos && SS.pos.reset) SS.pos.reset();
+    const app = document.getElementById('app'); if (app) app.hidden = true;
+  }
+  function logout(reason) { endSession(reason); wipeScreen(); showAuth(reason === 'timeout' ? 'timeout' : null); }
+  function switchStaff() { if (role() !== 'staff') return; endSession('switch'); staffStage = Date.now(); wipeScreen(); showAuth('pick'); }
+  function loggedIn() {
+    const root = document.getElementById('authRoot'); if (root) clear(root);
+    const app = document.getElementById('app'); if (app) app.hidden = false;
+    listeners.forEach((fn) => { try { fn(); } catch (e) { console.error(e); } });
+    if (SS.app && SS.app.afterLogin) SS.app.afterLogin();
+  }
+
+  /* ---------- login operations ---------- */
+  async function loginOwner(pw) {
+    const wait = lockedFor(); if (wait) throw new Error('Too many attempts. Try again in ' + wait + ' s.');
+    if (!(await checkCred(pw, cfg().owner))) { failed(); audit('auth.login_failed', { type: 'user', id: 'owner', label: 'Owner' }); throw new Error('Incorrect password.'); }
+    succeeded(); await startSession('owner', null);
+  }
+  async function verifyStaffPassword(pw) {
+    const wait = lockedFor(); if (wait) throw new Error('Too many attempts. Try again in ' + wait + ' s.');
+    if (!(await checkCred(pw, cfg().staff))) { failed(); audit('auth.login_failed', { type: 'user', id: 'staff', label: 'Staff' }); throw new Error('Incorrect password.'); }
+    succeeded(); staffStage = Date.now();
+  }
+  async function selectStaff(id) {
+    if (!staffStage || Date.now() - staffStage > 5 * 60000) throw new Error('Please enter the Staff password again.');
+    const s = staffById(id); if (!s || s.status !== 'active') throw new Error('That staff member is not active.');
+    await startSession('staff', s);
+  }
+  async function setup(ownerPw, staffPw) {
+    if (cfg().owner) throw new Error('Passwords are already set.');
+    const o = await makeCred(ownerPw), s = await makeCred(staffPw);
+    saveCfg({ owner: o, staff: s, setupAt: Date.now(), timeoutMin: 30, staffMaxDiscountPct: 10, staffEditPrice: false, staffEditWindowHrs: 0 });
+    system(() => SS.storage.object.patch('meta', { v3: { at: Date.now() } }));
+    audit('auth.setup', { type: 'settings', id: 'auth', label: 'Owner & Staff passwords created' });
+    await startSession('owner', null);
+  }
+  async function verifyOwner(pw) { return checkCred(pw, cfg().owner); }
+
+  function confirmOwnerPassword(message) {
+    return new Promise((resolve) => {
+      let done = false; const fin = (v) => { if (!done) { done = true; resolve(v); } };
+      const pw = el('input', { class: 'input', type: 'password', id: 'ownPw', autocomplete: 'off', 'aria-label': 'Owner password' }); const err = el('div', { class: 'err', role: 'alert' });
+      const go = async () => {
+        const wait = lockedFor(); if (wait) { err.textContent = 'Too many attempts. Try again in ' + wait + ' s.'; return; }
+        if (await verifyOwner(pw.value)) { succeeded(); fin(true); SS.utils.closeModal(); } else { failed(); err.textContent = 'Incorrect password.'; pw.select(); }
+      };
+      SS.utils.openModal({ title: 'Owner password', body: el('div', null, el('p', { class: 'muted' }, message || 'Enter the Owner password to continue.'), el('div', { class: 'field' }, el('label', { for: 'ownPw' }, 'Owner password'), pw, err)),
+        actions: [{ label: SS.i18n.t('cancel'), onClick: () => fin(false) }, { label: 'Confirm', kind: 'primary', onClick: () => { go(); return false; } }] });
+      pw.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); go(); } }); setTimeout(() => pw.focus(), 0);
+      document.addEventListener('ss:modal-closed', () => fin(false), { once: true });
+    });
+  }
+  /** Owner types their password at a staff terminal to approve one restricted action. Returns a one-time token or null. */
+  async function requestOwnerApproval(message) {
+    if (isOwner()) return 'owner';
+    const ok = await confirmOwnerPassword(message || 'The Owner must approve this. Enter the Owner password.');
+    if (!ok) return null; const t = rnd(16); approvals.set(t, Date.now() + 120000); audit('auth.owner_approval', { type: 'approval', id: t.slice(0, 6), label: 'Owner approved a restricted action' }); return t;
+  }
+  function consumeApproval(t) { if (isOwner()) return true; if (!t || !approvals.has(t)) return false; const ok = approvals.get(t) > Date.now(); approvals.delete(t); return ok; }
+
+  /* ---------- staff register ---------- */
+  const staff = {
+    list: () => staffList().slice(),
+    add(name, phone) {
+      require_('staff.manage'); name = String(name || '').trim(); if (!name) throw new Error('Name is required.');
+      if (staffList().some((s) => s.status === 'active' && s.name.toLowerCase() === name.toLowerCase())) throw new Error('An active staff member already has this name.');
+      const code = 'ST-' + String(SS.storage.counter('staff')).padStart(3, '0');
+      const rec = SS.storage.collection.insert('staff', { code, name, phone: String(phone || '').trim(), status: 'active', lastLoginAt: 0 }, 'stf');
+      SS.audit.record('staff.created', { type: 'staff', id: rec.id, label: code + ' ' + name }); return rec;
+    },
+    update(id, name, phone) {
+      require_('staff.manage'); name = String(name || '').trim(); if (!name) throw new Error('Name is required.'); const s = staffById(id); if (!s) throw new Error('Staff member not found.');
+      const rec = SS.storage.collection.update('staff', id, { name, phone: String(phone || '').trim() });
+      SS.audit.record('staff.updated', { type: 'staff', id, label: s.code + ' ' + name }, { name: s.name }, { name }); return rec;
+    },
+    setActive(id, active) {
+      require_('staff.manage'); const s = staffById(id); if (!s) throw new Error('Staff member not found.');
+      if (active && staffList().some((x) => x.id !== id && x.status === 'active' && x.name.toLowerCase() === s.name.toLowerCase())) throw new Error('Another active staff member has this name.');
+      const rec = SS.storage.collection.update('staff', id, { status: active ? 'active' : 'inactive' });
+      SS.audit.record(active ? 'staff.activated' : 'staff.deactivated', { type: 'staff', id, label: s.code + ' ' + s.name }); return rec;
+    }
+  };
+
+  /* ---------- passwords card (Settings) ---------- */
+  function settingsCard() {
+    const mk = (id) => el('input', { class: 'input', id, type: 'password', autocomplete: 'new-password' });
+    const cur = mk('aCur'), nOwn = mk('aNewOwner'), nStf = mk('aNewStaff'); const msg = el('div', { class: 'err', role: 'alert' });
+    const tmo = el('input', { class: 'input', id: 'aTmo', type: 'number', min: '5', max: '480', value: rules().timeoutMin });
+    const f = (l, id, c, h) => el('div', { class: 'field' }, el('label', { for: id }, l), c, h ? el('span', { class: 'small muted' }, h) : null);
+    return el('div', { class: 'card' }, el('div', { class: 'card-head' }, el('h2', null, 'Owner & Staff passwords')),
+      el('div', { class: 'notice' }, 'Passwords are stored only as salted hashes. There is no password recovery: if the Owner password is lost, restore from a backup file on a fresh browser profile. Staff share one password and pick their own name after signing in.'),
+      el('div', { class: 'form-grid' }, f('Current Owner password', 'aCur', cur), f('Session timeout (minutes idle)', 'aTmo', tmo), f('New Owner password (optional)', 'aNewOwner', nOwn, 'At least ' + OWNER_PW_MIN + ' characters.'), f('New Staff password (optional)', 'aNewStaff', nStf, 'At least ' + STAFF_PW_MIN + ' characters.')), msg,
+      el('div', { class: 'btn-row' }, el('button', { class: 'btn primary', type: 'button', onclick: async () => {
+        msg.textContent = '';
+        try {
+          require_('settings.manage');
+          if (!(await verifyOwner(cur.value))) throw new Error('Current Owner password is incorrect.');
+          const patch = {}; const t = Math.round(Number(tmo.value)); if (!(t >= 5 && t <= 480)) throw new Error('Timeout must be 5–480 minutes.'); patch.timeoutMin = t;
+          if (nOwn.value) { if (nOwn.value.length < OWNER_PW_MIN) throw new Error('Owner password must be at least ' + OWNER_PW_MIN + ' characters.'); patch.owner = await makeCred(nOwn.value); }
+          if (nStf.value) { if (nStf.value.length < STAFF_PW_MIN) throw new Error('Staff password must be at least ' + STAFF_PW_MIN + ' characters.'); patch.staff = await makeCred(nStf.value); }
+          if (nOwn.value && nStf.value && nOwn.value === nStf.value) throw new Error('Owner and Staff passwords must be different.');
+          if (nStf.value && !nOwn.value && (await verifyOwner(nStf.value))) throw new Error('The Staff password must differ from the Owner password.');
+          saveCfg(patch); SS.audit.record('auth.settings_changed', { type: 'settings', id: 'auth' }, null, { ownerPassword: !!nOwn.value, staffPassword: !!nStf.value, timeoutMin: t });
+          [cur, nOwn, nStf].forEach((i) => { i.value = ''; }); SS.utils.toast('Security settings saved.', 'success');
+        } catch (e) { msg.textContent = e.message; }
+      } }, 'Save security settings')));
+  }
+
+  /* ---------- login screens ---------- */
+  const icon = (n, s) => SS.icons.make(n, s || 22);
+  function authShell(title, sub, ...body) {
+    const s = SS.settings.get(); const lang = SS.i18n.getLang();
+    const seg = el('div', { class: 'seg', role: 'group', 'aria-label': 'Language' }, ['my', 'en'].map((l) => el('button', { type: 'button', 'aria-pressed': String(l === lang), onclick: () => { SS.i18n.setLang(l); system(() => SS.settings.patch({ language: l })); showAuth(authState.mode, authState.arg); } }, l === 'my' ? 'မြန်' : 'EN')));
+    return el('div', { class: 'auth-screen' }, el('div', { class: 'card auth-card' },
+      el('div', { class: 'auth-head' }, el('span', { class: 'brand-mark', 'aria-hidden': 'true' }, icon('package', 20)), el('span', { class: 'brand-text' }, el('span', { class: 'brand-name' }, 'SmartStock'), el('span', { class: 'brand-sub' }, s.shopName || 'Inventory & POS')), seg),
+      el('h2', { class: 'auth-title' }, title), sub ? el('p', { class: 'muted', style: 'margin:4px 0 16px' }, sub) : null, ...body));
+  }
+  const authState = { mode: null, arg: null };
+  function pwField(id, labelText, help) { return el('div', { class: 'field' }, el('label', { for: id }, labelText), el('input', { class: 'input', id, type: 'password', autocomplete: 'off' }), help ? el('span', { class: 'small muted' }, help) : null); }
+  function mount(node) { const root = document.getElementById('authRoot'); clear(root); root.append(node); const f = root.querySelector('input,button.pos-tile'); if (f) setTimeout(() => f.focus(), 0); }
+
+  function showAuth(mode, arg) {
+    authState.mode = mode; authState.arg = arg;
+    const app = document.getElementById('app'); if (app) app.hidden = true;
+    if (!cfg().owner) return mount(setupScreen());
+    if (mode === 'pick' && staffStage) return mount(pickScreen());
+    if (mode === 'owner' || mode === 'staff') return mount(passwordScreen(mode));
+    mount(chooseScreen(mode === 'timeout' ? 'You were signed out after a period of inactivity.' : (arg || '')));
+  }
+  function chooseScreen(note) {
+    const tile = (m, ico, name, desc) => el('button', { class: 'pos-tile', type: 'button', onclick: () => showAuth(m) }, el('span', { style: 'color:var(--green)' }, icon(ico, 26)), el('span', { class: 'pt-name' }, name), el('span', { class: 'pt-stock' }, desc));
+    return authShell('Sign in', 'Choose how you want to use SmartStock.', note ? el('div', { class: 'notice' }, note) : null,
+      el('div', { class: 'pos-grid', style: 'grid-template-columns:1fr 1fr' }, tile('owner', 'lock', 'Owner', 'Full access'), tile('staff', 'users', 'Staff', 'Sell and manage stock')));
+  }
+  function passwordScreen(m) {
+    const pw = el('input', { class: 'input', id: 'loginPw', type: 'password', autocomplete: 'current-password', 'aria-label': m === 'owner' ? 'Owner password' : 'Staff password' }); const err = el('div', { class: 'err', role: 'alert' });
+    const btn = el('button', { class: 'btn primary', type: 'submit', style: 'flex:1' }, m === 'owner' ? 'Sign in as Owner' : 'Continue');
+    const form = el('form', { novalidate: true }, el('div', { class: 'field' }, el('label', { for: 'loginPw' }, m === 'owner' ? 'Owner password' : 'Staff password'), pw, err), el('div', { class: 'btn-row' }, el('button', { class: 'btn', type: 'button', onclick: () => showAuth(null) }, 'Back'), btn));
+    form.addEventListener('submit', async (e) => {
+      e.preventDefault(); err.textContent = ''; btn.disabled = true; btn.classList.add('loading');
+      try { if (m === 'owner') await loginOwner(pw.value); else { await verifyStaffPassword(pw.value); showAuth('pick'); } }
+      catch (x) { err.textContent = x.message; pw.select(); btn.disabled = false; btn.classList.remove('loading'); }
+    });
+    return authShell(m === 'owner' ? 'Owner sign in' : 'Staff sign in', m === 'owner' ? 'Enter the Owner password.' : 'Enter the shared Staff password, then choose your name.', form);
+  }
+  function pickScreen() {
+    const act = staffList().filter((s) => s.status === 'active'); const err = el('div', { class: 'err', role: 'alert' });
+    const grid = act.length ? el('div', { class: 'pos-grid' }, act.map((s) => el('button', { class: 'pos-tile', type: 'button', onclick: async () => { try { await selectStaff(s.id); } catch (x) { err.textContent = x.message; if (!staffStage) showAuth('staff'); } } }, el('span', { class: 'avatar' }, Array.from(s.name)[0] || '?'), el('span', { class: 'pt-name' }, s.name), el('span', { class: 'pt-stock' }, s.code))))
+      : el('div', { class: 'empty' }, el('strong', null, 'No staff registered yet'), 'Ask the Owner to register staff members first.');
+    return authShell('Who is working?', 'Choose your name. Everything you do is recorded under it.', grid, err, el('div', { class: 'btn-row', style: 'margin-top:14px' }, el('button', { class: 'btn', type: 'button', onclick: () => { staffStage = 0; showAuth(null); } }, 'Back')));
+  }
+  function setupScreen() {
+    const has = SS.storage.read('products').length || SS.storage.read('sales').length;
+    const o1 = pwField('suOwner', 'Owner password', 'At least ' + OWNER_PW_MIN + ' characters. Write it down — it cannot be recovered.'), o2 = pwField('suOwner2', 'Repeat Owner password');
+    const s1 = pwField('suStaff', 'Staff password (shared by all staff)', 'At least ' + STAFF_PW_MIN + ' characters. Must be different from the Owner password.'), s2 = pwField('suStaff2', 'Repeat Staff password');
+    const err = el('div', { class: 'err', role: 'alert' }); const btn = el('button', { class: 'btn primary', type: 'submit', style: 'width:100%' }, 'Create passwords and start');
+    const form = el('form', { novalidate: true }, o1, o2, s1, s2, err, btn);
+    const v = (id) => form.querySelector('#' + id).value;
+    form.addEventListener('submit', async (e) => {
+      e.preventDefault(); err.textContent = '';
+      try {
+        if (v('suOwner').length < OWNER_PW_MIN) throw new Error('Owner password must be at least ' + OWNER_PW_MIN + ' characters.');
+        if (v('suOwner') !== v('suOwner2')) throw new Error('The Owner passwords do not match.');
+        if (v('suStaff').length < STAFF_PW_MIN) throw new Error('Staff password must be at least ' + STAFF_PW_MIN + ' characters.');
+        if (v('suStaff') !== v('suStaff2')) throw new Error('The Staff passwords do not match.');
+        if (v('suStaff') === v('suOwner')) throw new Error('Owner and Staff passwords must be different.');
+        btn.disabled = true; btn.classList.add('loading');
+        if (has) { try { await SS.storage.setAux('pre-v3', SS.storage.exportAll()); } catch (x) { /* storage full: continue, the data itself is untouched */ } }
+        await setup(v('suOwner'), v('suStaff'));
+      } catch (x) { err.textContent = x.message; btn.disabled = false; btn.classList.remove('loading'); }
+    });
+    return authShell('Set up Owner & Staff access', has ? 'Your existing products, stock, sales and settings are kept exactly as they are. A safety copy is saved in this browser before anything changes.' : 'Create the two passwords that protect this shop.', form);
+  }
+
+  async function gate() {
+    if (!cfg().owner) return showAuth(null);
+    if (await restoreSession()) { loggedIn(); return; }
+    showAuth(null);
+  }
+
+  /* ---------- staff management page ---------- */
+  function openStaffForm(id, done) {
+    const cur = id ? staffById(id) : null; const name = el('input', { class: 'input', id: 'stName', value: cur ? cur.name : '' }), phone = el('input', { class: 'input', id: 'stPhone', type: 'tel', value: cur ? cur.phone || '' : '' });
+    SS.utils.openModal({ title: cur ? 'Edit staff' : 'New staff', body: el('div', null, cur ? el('p', { class: 'muted' }, 'Staff ID: ' + cur.code) : el('p', { class: 'muted' }, 'A unique Staff ID is assigned automatically.'), ui.field('Name', 'stName', name), ui.field('Phone', 'stPhone', phone)),
+      actions: [{ label: SS.i18n.t('cancel') }, { label: SS.i18n.t('save'), kind: 'primary', onClick: () => { try { if (cur) staff.update(id, name.value, phone.value); else staff.add(name.value, phone.value); SS.utils.toast('Staff saved.', 'success'); done(); } catch (e) { SS.utils.toast(e.message, 'error'); return false; } } }] });
+  }
+  function staffPage(root) {
+    const { formatDate } = SS.utils; const holder = el('div', { class: 'card' });
+    const draw = () => {
+      const sales = SS.storage.read('sales').filter((s) => s.status === 'completed'); const cnt = {}; sales.forEach((s) => { if (s.staffId) cnt[s.staffId] = (cnt[s.staffId] || 0) + 1; });
+      const t = ui.dataTable({ rows: staffList().slice().reverse(), pageSize: 15, empty: { title: 'No staff yet', hint: 'Register your staff with “+ New staff”. They choose their name after signing in.' }, columns: [
+        { key: 'code', label: 'Staff ID' }, { key: 'name', label: 'Name', render: (s) => el('span', null, s.name, s.phone ? el('span', { class: 'sub' }, s.phone) : null) },
+        { key: 'status', label: 'Status', render: (s) => ui.badge(s.status === 'active' ? 'Active' : 'Inactive', s.status === 'active' ? 'success' : 'warning') },
+        { key: 'sales', label: 'Sales', num: true, sortValue: (s) => cnt[s.id] || 0, render: (s) => String(cnt[s.id] || 0) },
+        { key: 'lastLoginAt', label: 'Last sign-in', render: (s) => (s.lastLoginAt ? formatDate(s.lastLoginAt, true) : '—') },
+        { key: 'act', label: '', sortable: false, render: (s) => el('div', { class: 'row-actions' }, el('button', { class: 'btn sm', type: 'button', onclick: () => openStaffForm(s.id, draw) }, 'Edit'),
+          el('button', { class: 'btn sm', type: 'button', onclick: async () => { try { if (s.status === 'active') { if (!(await SS.utils.confirmDialog('Deactivate ' + s.name + '?', 'They can no longer sign in. Their past sales and history stay.', 'Deactivate', true))) return; staff.setActive(s.id, false); } else staff.setActive(s.id, true); draw(); } catch (e) { SS.utils.toast(e.message, 'error'); } } }, s.status === 'active' ? 'Deactivate' : 'Reactivate')) }] });
+      clear(holder); holder.append(t.node);
+    };
+    const r = rules(); const mDisc = el('input', { class: 'input', id: 'rDisc', type: 'number', min: '0', max: '100', value: r.maxDiscountPct }); const mPrice = ui.select('rPrice', [['0', 'No — Owner only'], ['1', 'Yes']], r.editPrice ? '1' : '0'); const mWin = el('input', { class: 'input', id: 'rWin', type: 'number', min: '0', max: '720', value: r.windowHrs });
+    const rulesCard = el('div', { class: 'card', style: 'margin-top:16px' }, el('div', { class: 'card-head' }, el('h2', null, 'Staff rules')),
+      el('div', { class: 'form-grid' }, ui.field('Largest discount staff can give (%)', 'rDisc', mDisc, 'Above this, the Owner must type the Owner password to approve the sale.'), ui.field('Staff may change selling prices', 'rPrice', mPrice),
+        ui.field('Staff can edit/reverse their own sales within (hours)', 'rWin', mWin, '0 = any time.')),
+      el('div', { class: 'btn-row' }, el('button', { class: 'btn primary', type: 'button', onclick: () => { try { require_('settings.manage'); const d = Number(mDisc.value), w = Number(mWin.value); if (!(d >= 0 && d <= 100) || !(w >= 0 && w <= 720)) throw new Error('Check the values.'); saveCfg({ staffMaxDiscountPct: d, staffEditPrice: mPrice.value === '1', staffEditWindowHrs: w }); SS.audit.record('staff.rules_changed', { type: 'settings', id: 'auth' }, null, { maxDiscountPct: d, editPrice: mPrice.value === '1', windowHrs: w }); SS.utils.toast('Staff rules saved.', 'success'); } catch (e) { SS.utils.toast(e.message, 'error'); } } }, SS.i18n.t('save'))));
+    root.append(el('div', { class: 'page-head' }, el('div', null, el('h1', null, SS.i18n.t('staff')), el('p', null, 'Register staff, give each a Staff ID, and deactivate people who leave.')),
+      el('button', { class: 'btn primary', type: 'button', onclick: () => openStaffForm(null, draw) }, '+ New staff')), holder, rulesCard);
+    draw();
+  }
+  SS.pages = SS.pages || {}; SS.pages.staff = staffPage;
+
+  /* ---------- i18n ---------- */
+  SS.i18n.extend('en', { staff: 'Staff' }); SS.i18n.extend('my', { staff: 'ဝန်ထမ်းများ' });
+  SS.i18n.addPhrases({ 'Sign in': 'ဝင်ရောက်မည်', 'Choose how you want to use SmartStock.': 'SmartStock ကို မည်သို့အသုံးပြုမည်ကို ရွေးပါ။', 'Owner': 'ပိုင်ရှင်', 'Staff': 'ဝန်ထမ်း', 'Full access': 'အပြည့်အဝ အသုံးပြုခွင့်', 'Sell and manage stock': 'ရောင်းချရန်နှင့် စတော့စီမံရန်',
+    'Owner sign in': 'ပိုင်ရှင် ဝင်ရောက်ခြင်း', 'Staff sign in': 'ဝန်ထမ်း ဝင်ရောက်ခြင်း', 'Owner password': 'ပိုင်ရှင် စကားဝှက်', 'Staff password': 'ဝန်ထမ်း စကားဝှက်', 'Enter the Owner password.': 'ပိုင်ရှင်စကားဝှက် ထည့်ပါ။',
+    'Enter the shared Staff password, then choose your name.': 'ဝန်ထမ်းအားလုံးသုံးသော စကားဝှက်ထည့်ပြီး သင့်အမည်ကို ရွေးပါ။', 'Sign in as Owner': 'ပိုင်ရှင်အဖြစ် ဝင်မည်', 'Continue': 'ဆက်သွားမည်', 'Back': 'နောက်သို့', 'Incorrect password.': 'စကားဝှက် မှားနေပါသည်။',
+    'Who is working?': 'ဘယ်သူ အလုပ်လုပ်နေပါသလဲ?', 'Choose your name. Everything you do is recorded under it.': 'သင့်အမည်ကို ရွေးပါ။ သင်လုပ်သမျှကို ထိုအမည်ဖြင့် မှတ်တမ်းတင်ပါမည်။', 'No staff registered yet': 'ဝန်ထမ်း မှတ်ပုံတင်ထားခြင်း မရှိသေးပါ', 'Ask the Owner to register staff members first.': 'ပိုင်ရှင်ကို ဝန်ထမ်းများ အရင်စာရင်းသွင်းခိုင်းပါ။',
+    'Set up Owner & Staff access': 'ပိုင်ရှင်နှင့် ဝန်ထမ်း အသုံးပြုခွင့် သတ်မှတ်ရန်', 'Create passwords and start': 'စကားဝှက်များ ဖန်တီး၍ စတင်မည်', 'Repeat Owner password': 'ပိုင်ရှင်စကားဝှက် ထပ်ရိုက်ပါ', 'Repeat Staff password': 'ဝန်ထမ်းစကားဝှက် ထပ်ရိုက်ပါ', 'Staff password (shared by all staff)': 'ဝန်ထမ်းစကားဝှက် (ဝန်ထမ်းအားလုံးသုံးမည်)',
+    'You were signed out after a period of inactivity.': 'အသုံးမပြုသည့်အတွက် အကောင့်မှ ထွက်သွားပါသည်။', 'Sign out': 'ထွက်မည်', 'Switch staff': 'ဝန်ထမ်းပြောင်းမည်', 'New staff': 'ဝန်ထမ်းအသစ်', '+ New staff': '+ ဝန်ထမ်းအသစ်', 'Edit staff': 'ဝန်ထမ်းပြင်ရန်', 'Staff ID': 'ဝန်ထမ်း ID', 'Active': 'အသုံးပြုနေသည်', 'Inactive': 'ရပ်ထားသည်', 'Deactivate': 'ရပ်ထားမည်', 'Reactivate': 'ပြန်ဖွင့်မည်',
+    'Last sign-in': 'နောက်ဆုံးဝင်ချိန်', 'Staff rules': 'ဝန်ထမ်းစည်းမျဉ်းများ', 'Owner & Staff passwords': 'ပိုင်ရှင်နှင့် ဝန်ထမ်း စကားဝှက်များ', 'Save security settings': 'လုံခြုံရေးဆက်တင် သိမ်းမည်', 'Confirm': 'အတည်ပြုမည်', 'Staff': 'ဝန်ထမ်း', 'Edit sale…': 'ရောင်းချမှု ပြင်မည်…', 'Edit sale': 'ရောင်းချမှု ပြင်ရန်', 'Net profit': 'အသားတင်အမြတ်', 'net profit': 'အသားတင်အမြတ်', 'Staff performance': 'ဝန်ထမ်းစွမ်းဆောင်ရည်', 'My sales today': 'ယနေ့ ကျွန်ုပ်၏ ရောင်းချမှု', 'My recent sales': 'ကျွန်ုပ်၏ လတ်တလောရောင်းချမှုများ', 'By': 'လုပ်သူ', 'Largest discount staff can give (%)': 'ဝန်ထမ်းပေးနိုင်သော အများဆုံးလျှော့ဈေး (%)', 'Above this, the Owner must type the Owner password to approve the sale.': 'ဤထက်ကျော်ပါက ပိုင်ရှင်က စကားဝှက်ရိုက်၍ အတည်ပြုရမည်။', 'Staff may change selling prices': 'ဝန်ထမ်းများ ရောင်းဈေးပြောင်းနိုင်သည်', 'No — Owner only': 'မဟုတ် — ပိုင်ရှင်သာ', 'Yes': 'ဟုတ်', 'Staff can edit/reverse their own sales within (hours)': 'ဝန်ထမ်းများ မိမိရောင်းချမှုကို ပြင်/ပယ်နိုင်သော အချိန် (နာရီ)', '0 = any time.': '0 = အချိန်မရွေး', 'Register staff, give each a Staff ID, and deactivate people who leave.': 'ဝန်ထမ်းများကို စာရင်းသွင်း၍ ID ပေးပါ။ ထွက်သွားသူများကို ရပ်ထားပါ။', 'Name': 'အမည်', 'Phone': 'ဖုန်း', 'A Staff ID is assigned automatically.': 'ဝန်ထမ်း ID ကို အလိုအလျောက်ပေးပါမည်။', 'Current Owner password': 'လက်ရှိ ပိုင်ရှင်စကားဝှက်', 'New Owner password (optional)': 'ပိုင်ရှင်စကားဝှက်အသစ် (ရွေးချယ်)', 'New Staff password (optional)': 'ဝန်ထမ်းစကားဝှက်အသစ် (ရွေးချယ်)', 'Session timeout (minutes idle)': 'အသုံးမပြုဘဲ အကောင့်ထွက်ချိန် (မိနစ်)', 'Edited (replaced)': 'ပြင်ဆင်၍ အစားထိုးပြီး', 'Edit of {}': '{} ကို ပြင်ဆင်ထားသည်', 'Edit {}': 'ပြင်ရန် {}', 'Replaced by': 'အစားထိုးသည့်စာရင်း', 'Edit of': 'ပြင်ဆင်ရင်းမူ', 'All staff': 'ဝန်ထမ်းအားလုံး', 'Owner / before V3': 'ပိုင်ရှင် / V3 မတိုင်မီ', 'Save changes': 'ပြောင်းလဲမှု သိမ်းမည်', 'Point of sale': 'ရောင်းချရေးကောင်တာ', 'Discounts given': 'ပေးထားသော လျှော့ဈေး', 'Cancelled / edited': 'ပယ်ဖျက်/ပြင်ဆင်', 'Average sale': 'ပျမ်းမျှရောင်းချမှု', 'By staff member': 'ဝန်ထမ်းအလိုက်', 'No sales yet': 'ရောင်းချမှု မရှိသေးပါ' });
+
+  /* ---------- public API ---------- */
+  SS.auth = { gate, logout, switchStaff, system, can, require: require_, requireStock, canRoute, canSeeSale, assertCanModifySale, discountCapPct, rules, isOwner, isSignedIn, role, actor, label, actorBrief, logDenied, guard,
+    attach() { SS.storage.setGuard(guard); }, ownerOnly(n) { return isOwner() ? n : null; }, onChange(fn) { listeners.add(fn); }, settingsCard, confirmOwnerPassword, requestOwnerApproval, consumeApproval, staff, staffById, STAFF_SETTING_PREFS };
 })();
 
 ;
@@ -4684,7 +5220,7 @@ window.SmartStock.i18n.addPhrases({"Set all costs to purchase price": "ကုန
     ['inventory', 'inventory', 'boxes', 2], ['stocktake', 'stocktake', 'clipboard-check', 2], ['sales', 'sales', 'store', 3],
     ['purchases', 'purchases', 'shopping-bag', 4], ['suppliers', 'suppliers', 'truck', 4], ['customers', 'customers', 'users', 4],
     ['expenses', 'expenses', 'wallet', 4], ['cash', 'cash', 'banknote', 4], ['reports', 'reports', 'chart-column', 6],
-    ['notifications', 'notifications', 'bell', 6], ['activity', 'activity', 'history', 0], ['backup', 'backup', 'database-backup', 7], ['settings', 'settings', 'settings', 0]
+    ['notifications', 'notifications', 'bell', 6], ['activity', 'activity', 'history', 0], ['backup', 'backup', 'database-backup', 7], ['settings', 'settings', 'settings', 0], ['staff', 'staff', 'users', 0]
   ];
   // sidebar groups: [group title, [route id, label (i18n key or phrase), icon, sub-route]]
   const NAV = [
@@ -4692,7 +5228,7 @@ window.SmartStock.i18n.addPhrases({"Set all costs to purchase price": "ကုန
     ['Catalog', [['products', 'products', 'package'], ['categories', 'categories', 'tags'], ['inventory', 'inventory', 'boxes'], ['stocktake', 'stocktake', 'clipboard-check']]],
     ['Trade', [['sales', 'Point of sale', 'store', 'pos'], ['sales', 'Sales history', 'shopping-cart', 'history'], ['purchases', 'purchases', 'shopping-bag'], ['suppliers', 'suppliers', 'truck'], ['customers', 'customers', 'users']]],
     ['Finance', [['cash', 'cash', 'banknote'], ['reports', 'reports', 'chart-column']]],
-    ['System', [['notifications', 'notifications', 'bell'], ['activity', 'activity', 'history'], ['backup', 'backup', 'database-backup'], ['settings', 'settings', 'settings']]]
+    ['System', [['notifications', 'notifications', 'bell'], ['activity', 'activity', 'history'], ['staff', 'staff', 'users'], ['backup', 'backup', 'database-backup'], ['settings', 'settings', 'settings']]]
   ];
   const label = (k) => { const v = t(k); return v === k ? SS.i18n.tr(k) : v; };
   const icon = (n, s) => SS.icons.make(n, s || 20);
@@ -4717,7 +5253,8 @@ window.SmartStock.i18n.addPhrases({"Set all costs to purchase price": "ကုန
   const subOf = (id, sub) => (id === 'sales' ? (routeArg === 'history' ? 'history' : 'pos') === sub : true);
   function renderNav() {
     const nav = clear(document.getElementById('nav'));
-    NAV.forEach(([group, items]) => {
+    NAV.forEach(([group, allItems]) => {
+      const items = allItems.filter(([id]) => SS.auth.canRoute(id)); if (!items.length) return;
       nav.append(el('div', { class: 'nav-group-title' }, group));
       items.forEach(([id, key, ico, sub]) => {
         const on = id === current && (!sub || subOf(id, sub)); const text = label(key);
@@ -4744,7 +5281,7 @@ window.SmartStock.i18n.addPhrases({"Set all costs to purchase price": "ကုန
   }
   function updateUser() {
     let s = {}; try { s = SS.settings.get(); } catch (e) { s = {}; }
-    const name = s.shopName || 'SmartStock';
+    const name = SS.auth.isSignedIn() ? SS.auth.actor().name : (s.shopName || 'SmartStock');
     const n = document.getElementById('userName'); if (n) n.textContent = name;
     const a = document.getElementById('userAvatar'); if (a) a.textContent = Array.from(name.trim())[0] || 'S';
   }
@@ -4755,8 +5292,9 @@ window.SmartStock.i18n.addPhrases({"Set all costs to purchase price": "ကုန
     const link = (ico, text, href) => el('a', { href, role: 'menuitem', onclick: closeUserMenu }, icon(ico, 17), text);
     const act = (ico, text, fn) => el('button', { type: 'button', role: 'menuitem', onclick: () => { closeUserMenu(); fn(); } }, icon(ico, 17), text);
     host.append(el('div', { class: 'dropdown', role: 'menu' },
-      el('div', { class: 'dd-head' }, el('span', { class: 'avatar' }, Array.from((s.shopName || 'S').trim())[0] || 'S'), el('div', null, el('strong', null, s.shopName || 'SmartStock'), el('span', { class: 'sub' }, s.operatorLabel || ''))),
-      link('settings', label('settings'), '#/settings'), link('database-backup', label('backup'), '#/backup'), link('history', label('activity'), '#/activity'),
+      el('div', { class: 'dd-head' }, el('span', { class: 'avatar' }, Array.from(SS.auth.actor().name.trim())[0] || 'S'), el('div', null, el('strong', null, SS.auth.actor().name), el('span', { class: 'sub' }, SS.auth.isOwner() ? 'Owner · ' + (s.shopName || 'SmartStock') : 'Staff ' + SS.auth.actor().staffCode + ' · ' + (s.shopName || 'SmartStock')))),
+      SS.auth.isOwner() ? link('settings', label('settings'), '#/settings') : null, SS.auth.isOwner() ? link('database-backup', label('backup'), '#/backup') : null, SS.auth.isOwner() ? link('history', label('activity'), '#/activity') : null,
+      SS.auth.role() === 'staff' ? act('users', 'Switch staff', () => SS.auth.switchStaff()) : null, act('log-out', 'Sign out', () => SS.auth.logout()),
       act('circle-help', 'Keyboard shortcuts', openHelp),
       act(dark ? 'sun' : 'moon', dark ? 'Switch to light mode' : 'Switch to dark mode', () => document.getElementById('themeBtn').click())));
     document.getElementById('userBtn').setAttribute('aria-expanded', 'true');
@@ -4772,19 +5310,22 @@ window.SmartStock.i18n.addPhrases({"Set all costs to purchase price": "ကုန
 
   function activityPage(root) {
     const input = el('input', { class: 'input', type: 'search', placeholder: 'Search activity…', 'aria-label': 'Search activity', style: 'max-width:320px' });
+    const who = SS.ui.select('actWho', [['', 'All users'], ['owner', 'Owner']].concat(SS.auth.staff.list().map((x) => [x.code, x.name + ' (' + x.code + ')'])), '');
     const body = el('div', { class: 'card' });
     const draw = () => {
       clear(body);
-      const items = SS.audit.list({ search: input.value, limit: 200 });
+      let items = SS.audit.list({ search: input.value, limit: 2000 });
+      if (who.value) items = items.filter((a) => (who.value === 'owner' ? (a.actor ? a.actor.role === 'owner' : a.operator === 'Owner') : a.actor && a.actor.staffCode === who.value));
+      items = items.slice(0, 300);
       if (!items.length) return body.append(el('div', { class: 'empty' }, el('strong', null, 'No activity recorded yet'), 'Important actions will be logged here automatically.'));
       body.append(el('div', { class: 'table-wrap' }, el('table', null,
-        el('thead', null, el('tr', null, ['Time', 'Action', 'Record', 'Operator'].map((h) => el('th', null, h)))),
+        el('thead', null, el('tr', null, ['Time', 'User', 'Action', 'Record'].map((h) => el('th', null, h)))),
         el('tbody', null, items.map((a) => el('tr', null,
-          el('td', null, SS.utils.formatDate(a.timestamp, true)), el('td', null, a.actionType),
-          el('td', null, a.related ? `${a.related.type || ''} ${a.related.label || a.related.id || ''}` : '—'), el('td', null, a.operator)))))));
+          el('td', null, SS.utils.formatDate(a.timestamp, true)), el('td', null, a.operator), el('td', null, a.actionType),
+          el('td', null, a.related ? `${a.related.type || ''} ${a.related.label || a.related.id || ''}` : '—')))))));
     };
-    input.addEventListener('input', SS.utils.debounce(draw, 150));
-    root.append(el('div', { class: 'page-head' }, el('div', null, el('h1', null, t('activity'))), input), body);
+    input.addEventListener('input', SS.utils.debounce(draw, 150)); who.addEventListener('change', draw);
+    root.append(el('div', { class: 'page-head' }, el('div', null, el('h1', null, t('activity'))), el('div', { class: 'toolbar', style: 'margin:0' }, input, who)), body);
     draw();
   }
 
@@ -4796,7 +5337,9 @@ window.SmartStock.i18n.addPhrases({"Set all costs to purchase price": "ကုန
   }
 
   function render() {
+    if (!SS.auth.isSignedIn()) return;
     const root = clear(main());
+    if (!SS.auth.canRoute(current)) return;
     const route = ROUTES.find((r) => r[0] === current) || ROUTES[0];
     document.title = t(route[1]) + ' · SmartStock';
     try {
@@ -4815,9 +5358,11 @@ window.SmartStock.i18n.addPhrases({"Set all costs to purchase price": "ကုန
 
   let routed = false;
   function route() {
+    if (!SS.auth.isSignedIn()) return;
     const parts = (location.hash.replace(/^#\/?/, '') || 'dashboard').split('/');
     const id = parts[0]; routeArg = parts[1] || '';
-    const next = ROUTES.some((r) => r[0] === id) ? id : 'dashboard';
+    let next = ROUTES.some((r) => r[0] === id) ? id : 'dashboard';
+    if (!SS.auth.canRoute(next)) { SS.utils.toast('That page is for the Owner only.', 'warning'); SS.auth.logDenied('page:' + next); if (location.hash !== '#/dashboard') { location.hash = '#/dashboard'; return; } next = 'dashboard'; }
     if (next !== current) SS.privacy.lock();   // cost prices re-hide when leaving the view
     SS.barcode.clearScan();
     current = next;
@@ -4860,8 +5405,8 @@ window.SmartStock.i18n.addPhrases({"Set all costs to purchase price": "ကုန
         ['Customers', 'customers', 'customers', (c) => [c.name, c.phone]], ['Suppliers', 'suppliers', 'suppliers', (s) => [s.name, s.phone]],
         ['Sales', 'sales', 'sales', (s) => [s.number, s.id]], ['Purchases', 'purchases', 'purchases', (p) => [p.number, p.id]]];
       let any = false;
-      groups.forEach(([label, key, routeId, fields]) => {
-        const hits = SS.storage.read(key).filter((r) => fields(r).some((f) => f && String(f).toLowerCase().includes(q))).slice(0, 5);
+      groups.filter((g) => SS.auth.isOwner() || ['products', 'categories', 'sales'].includes(g[1])).forEach(([label, key, routeId, fields]) => {
+        const hits = SS.storage.read(key).filter((r) => (key !== 'sales' || SS.auth.canSeeSale(r)) && fields(r).some((f) => f && String(f).toLowerCase().includes(q))).slice(0, 5);
         if (!hits.length) return; any = true;
         out.append(el('h2', { class: 'small muted', style: 'margin:10px 0 4px' }, label),
           el('ul', { class: 'list' }, hits.map((r) => el('li', null, el('a', { href: '#/' + routeId, onclick: SS.utils.closeModal }, r.name || r.number || r.id)))));
@@ -4946,16 +5491,18 @@ window.SmartStock.i18n.addPhrases({"Set all costs to purchase price": "ကုန
     }
     if (res.legacy) SS.utils.toast('Your data was moved to the new, larger storage and checked.', 'success');
     res.corrupt.forEach((k) => SS.utils.toast(`Stored "${k}" data was unreadable. A raw copy was kept; starting that section empty.`, 'error'));
-    if (SS.pwa) SS.pwa.start();
-    const costFixed = SS.products && SS.products.repairCosts ? SS.products.repairCosts() : 0;
+    SS.auth.attach();
+    SS.auth.system(() => { if (SS.pwa) SS.pwa.start(); });
+    const costFixed = SS.products && SS.products.repairCosts ? SS.auth.system(() => SS.products.repairCosts()) : 0;
     if (costFixed) SS.utils.toast(`${costFixed} product(s): the inventory cost was updated from the purchase price you entered.`, 'success');
-    const poBack = SS.purchases ? SS.purchases.recover() : 0;
+    const poBack = SS.purchases ? SS.auth.system(() => SS.purchases.recover()) : 0;
     if (poBack) SS.utils.toast(`${poBack} interrupted purchase(s) were put back to draft. Check Purchases.`, 'warning');
-    const rolledBack = SS.sales ? SS.sales.recover() : 0;
+    const rolledBack = SS.sales ? SS.auth.system(() => SS.sales.recover()) : 0;
     if (rolledBack) SS.utils.toast(`${rolledBack} interrupted sale(s) were rolled back. Check Sales history.`, 'warning');
-    bindEvents(); applyTheme(); updateStatic(); route();
+    bindEvents(); applyTheme(); updateStatic(); SS.auth.system(() => {}); await SS.auth.gate();
   }
+  function afterLogin() { applyTheme(); updateStatic(); renderNav(); updateUser(); route(); if (SS.auth.isOwner() && !location.hash) location.hash = '#/dashboard'; }
 
-  SS.app = { start, refresh: render, applyTheme, openSearch };
+  SS.app = { start, refresh: render, applyTheme, openSearch, afterLogin };
   document.addEventListener('DOMContentLoaded', start);
 })();
