@@ -453,6 +453,8 @@ window.SmartStock.i18n.addPhrases({"Search…": "ရှာဖွေရန်…"
 window.SmartStock.i18n.addPhrases({"Set all costs to purchase price": "ကုန်ကျစရိတ်အားလုံးကို ဝယ်စျေးနဲ့ ညှိမည်", "Set cost to purchase price?": "ကုန်ကျစရိတ်ကို ဝယ်စျေးနဲ့ ညှိမလား?", "Set cost": "ညှိမည်"});
 window.SmartStock.i18n.addPhrases({"Products with purchase, selling and wholesale prices.": "ဝယ်စျေး၊ ရောင်းစျေးနှင့် လက်ကားစျေးပါသော ကုန်ပစ္စည်းများ။"});
 window.SmartStock.i18n.addPhrases({"Today": "ယနေ့", "Business overview": "လုပ်ငန်းအနှစ်ချုပ်", "Sales & trends": "ရောင်းချမှုနှင့် လမ်းကြောင်း", "Stock & products": "ကုန်ပစ္စည်းနှင့် လက်ကျန်", "Money & recent sales": "ငွေကြေးနှင့် လတ်တလောရောင်းချမှု", "More activity": "နောက်ထပ်လှုပ်ရှားမှုများ", "Today's total sales": "ယနေ့စုစုပေါင်းရောင်းချမှု", "Today's net sales": "ယနေ့အသားတင်ရောင်းချမှု", "Total sales minus customer balance": "စုစုပေါင်းရောင်းချမှုမှ ဖောက်သည်ပေးရန်ကျန်ငွေကို နုတ်ထားသည်", "Customer balance on today's sales": "ယနေ့ရောင်းချမှုတွင် ဖောက်သည်ပေးရန်ကျန်ငွေ", "Not yet paid by customers": "ဖောက်သည်များ မပေးရသေးပါ", "All of today's sales are paid": "ယနေ့ရောင်းချမှုအားလုံး ပေးပြီးပြီ", "Customers' outstanding balance": "ဖောက်သည်များပေးရန်ကျန်ငွေ", "customer(s) owe": "ဦး ပေးရန်ကျန်", "View customers": "ဖောက်သည်များကြည့်ရန်", "Total stock value": "စတော့စုစုပေါင်းတန်ဖိုး", "Monthly sales": "လစဉ်ရောင်းချမှု"});
+window.SmartStock.i18n.addPhrases({"Surcharge": "တိုးဈေး", "Surcharge added": "တိုးဈေးထည့်ပြီး"});
+window.SmartStock.i18n.addPhrases({"Change balance": "ကျန်ငွေပြင်မည်", "Change balance: ": "ကျန်ငွေပြင်ရန် - ", "Owes you now ": "ယခု ပေးရန်ကျန် ", "New amount owed (MMK)": "ပေးရန်ကျန်ငွေအသစ် (ကျပ်)", "Reason (optional)": "အကြောင်းပြချက် (မဖြည့်လည်းရ)", "Balance updated.": "ကျန်ငွေ ပြင်ပြီးပါပြီ။"});
 })();
 
 ;
@@ -2243,12 +2245,14 @@ window.SmartStock.i18n.addPhrases({"Today": "ယနေ့", "Business overview":
     if (o.saleId) { open = open.filter((s) => s.id === o.saleId); if (!open.length) throw new Error('That sale has no unpaid balance.'); if (amount > open[0].balance) throw new Error(`That sale has only ${SS.utils.formatMMK(open[0].balance)} unpaid.`); }
     let left = amount; const alloc = [];
     open.forEach((s) => { if (left <= 0) return; const a = Math.min(left, s.balance); alloc.push({ sale: s, amount: a }); left -= a; });
-    if (left > 0) throw new Error('This customer’s balance does not match their unpaid sales. Run the integrity check in Settings before taking this payment.');
+    const manual = toInt(customer.manualBalance);   // hand-entered part of the balance (not tied to a sale)
+    if (left > 0 && (o.saleId || left > Math.max(0, manual))) throw new Error('This customer’s balance does not match their unpaid sales. Run the integrity check in Settings before taking this payment.');
     return SS.storage.transaction(['sales', 'payments', 'customers'], () => {
       const ids = new Map(alloc.map((x) => [x.sale.id, x.amount]));
       SS.storage.write('sales', SS.storage.read('sales').map((s) => (ids.has(s.id) ? Object.assign({}, s, { paid: s.paid + ids.get(s.id), balance: s.balance - ids.get(s.id), updatedAt: Date.now() }) : s)));
       const recs = alloc.map((x) => record({ kind: 'customer_payment', direction: 'in', customerId: customer.id, saleId: x.sale.id, method: o.method, amount: x.amount, note: String(o.note || '').trim() }));
-      SS.storage.collection.update('customers', customer.id, { outstandingBalance: toInt(customer.outstandingBalance) - amount });
+      if (left > 0) recs.push(record({ kind: 'customer_payment', direction: 'in', customerId: customer.id, saleId: '', method: o.method, amount: left, note: String(o.note || '').trim() }));
+      SS.storage.collection.update('customers', customer.id, { outstandingBalance: toInt(customer.outstandingBalance) - amount, manualBalance: manual - left });
       SS.audit.record('customer.payment', { type: 'customer', id: customer.id, label: customer.name }, { outstanding: customer.outstandingBalance }, { received: amount, method: o.method });
       return { amount, allocations: alloc.map((x) => ({ saleId: x.sale.id, number: x.sale.number, amount: x.amount })), records: recs };
     });
@@ -2381,12 +2385,17 @@ window.SmartStock.i18n.addPhrases({"Today": "ယနေ့", "Business overview":
       const share = i === lines.length - 1 ? left : Math.min(left, subtotal ? Math.round(discountAmount * l.lineTotal / subtotal) : 0);
       l.txnDiscountShare = share; left -= share; l.lineNet = l.lineTotal - share;
     });
-    const taxable = subtotal - discountAmount;
+    // surcharge (extra charge): added after the discount, shared across the lines the same way, and counted as sales revenue
+    const surType = draft.surchargeType === 'pct' ? 'pct' : 'amt'; const surValue = Math.max(0, Number(draft.surchargeValue) || 0);
+    const surchargeAmount = surType === 'pct' ? Math.round((subtotal - discountAmount) * surValue / 100) : toInt(surValue);
+    let sleft = surchargeAmount;
+    lines.forEach((l, i) => { const sh = i === lines.length - 1 ? sleft : (subtotal ? Math.round(surchargeAmount * l.lineTotal / subtotal) : 0); l.surchargeShare = sh; sleft -= sh; l.lineNet += sh; });
+    const taxable = subtotal - discountAmount + surchargeAmount;
     const taxRate = settings.taxEnabled ? Number(settings.taxRate) || 0 : 0;
     const taxAmount = Math.round(taxable * taxRate / 100);
     const gross = lines.reduce((a, l) => a + l.gross, 0);
     const allDiscounts = lines.reduce((a, l) => a + l.discountAmount, 0) + discountAmount;
-    return { lines, subtotal, discountType: txnType, discountValue: Number(draft.discountValue) || 0, discountAmount, discountError: discountProblem(txnType, draft.discountValue, subtotal), taxRate, taxAmount, total: taxable + taxAmount,
+    return { lines, subtotal, surchargeType: surType, surchargeValue: surValue, surchargeAmount, discountType: txnType, discountValue: Number(draft.discountValue) || 0, discountAmount, discountError: discountProblem(txnType, draft.discountValue, subtotal), taxRate, taxAmount, total: taxable + taxAmount,
       discountPct: gross ? Math.round(allDiscounts * 1000 / gross) / 10 : 0, valid: lines.length > 0 && lines.every((l) => !l.error) };
   }
 
@@ -2435,9 +2444,9 @@ window.SmartStock.i18n.addPhrases({"Today": "ယနေ့", "Business overview":
     try {
       const number = 'INV-' + String(SS.storage.counter('sale')).padStart(6, '0');
       const lines = pr.lines.map((l) => ({ productId: l.productId, productName: l.productName, sku: l.sku, unit: l.unit, qty: l.qty, unitPrice: l.unitPrice, priceTier: l.priceTier || '', gross: l.gross, discountType: l.discountType, discountValue: l.discountValue,
-        discountAmount: l.discountAmount, lineTotal: l.lineTotal, txnDiscountShare: l.txnDiscountShare, lineNet: l.lineNet, costSnapshot: costOf(products[l.productId]), refundedQty: 0 }));
+        discountAmount: l.discountAmount, lineTotal: l.lineTotal, txnDiscountShare: l.txnDiscountShare, surchargeShare: l.surchargeShare || 0, lineNet: l.lineNet, costSnapshot: costOf(products[l.productId]), refundedQty: 0 }));
       let sale = SS.storage.collection.insert('sales', { number, status: 'pending', clientToken: opts.token || '', customerId: customer ? customer.id : '', customerName: customer ? customer.name : 'Walk-in',
-        lines, subtotal: pr.subtotal, discountType: pr.discountType, discountValue: pr.discountValue, discountAmount: pr.discountAmount, taxRate: pr.taxRate, taxAmount: pr.taxAmount, total: pr.total,
+        lines, subtotal: pr.subtotal, surchargeType: pr.surchargeType, surchargeValue: pr.surchargeValue, surchargeAmount: pr.surchargeAmount, discountType: pr.discountType, discountValue: pr.discountValue, discountAmount: pr.discountAmount, taxRate: pr.taxRate, taxAmount: pr.taxAmount, total: pr.total,
         paid, balance, method, received, change, discountPct: pr.discountPct, payments: [], refunds: [], refundedTotal: 0, note: String(opts.note || '').trim(),
         staffId: A.staffId, staffName: A.name, staffCode: A.staffCode, byRole: A.role, editOf: opts.editOf || '', editOfNumber: opts.editOfNumber || '' }, 'sal');
       lines.forEach((l) => SS.inventory.adjust({ productId: l.productId, type: 'sale', quantity: l.qty, reason: 'Sale ' + number, relatedId: sale.id, noAudit: true }));
@@ -2542,7 +2551,7 @@ window.SmartStock.i18n.addPhrases({"Today": "ယနေ့", "Business overview":
   function receiptNode(sale, size, isCopy) {
     const s = SS.settings.get(); const t = R[SS.i18n.getLang()] || R.my; const kv = (k, v, cls) => el('div', { class: 'r-row ' + (cls || '') }, el('span', null, k), el('span', null, v));
     const rows = sale.lines.map((l) => {
-      const r = [el('tr', null, el('td', { class: 'r-name' }, l.productName), el('td', { class: 'num' }, formatQty(l.qty)), el('td', { class: 'num' }, formatNumber(l.unitPrice)), el('td', { class: 'num' }, formatNumber(l.gross)))];
+      const r = [el('tr', null, el('td', { class: 'r-name' }, l.productName), el('td', { class: 'num' }, formatQty(l.qty)), el('td', { class: 'num' }, formatNumber(l.unitPrice)), el('td', { class: 'num' }, formatNumber(l.gross + (l.surchargeShare || 0))))];   // surcharge is folded into the amount, never printed as its own line
       if (l.discountAmount > 0) r.push(el('tr', { class: 'r-sub' }, el('td', { colspan: '3' }, t.discount + (l.discountType === 'pct' ? ` (${l.discountValue}%)` : '')), el('td', { class: 'num' }, '-' + formatNumber(l.discountAmount))));
       return r;
     });
@@ -2552,7 +2561,7 @@ window.SmartStock.i18n.addPhrases({"Today": "ယနေ့", "Business overview":
       el('div', { class: 'r-title' }, t.receipt), isCopy ? el('div', { class: 'r-center r-copy' }, t.copy) : null,
       kv(t.no, sale.number), kv(t.date, formatDate(sale.createdAt, true)), kv(t.customer, sale.customerId ? sale.customerName : t.walkin), sale.staffName ? kv(t.staff, sale.staffName + (sale.staffCode ? ' (' + sale.staffCode + ')' : '')) : null,
       el('table', { class: 'r-table' }, el('thead', null, el('tr', null, el('th', null, t.item), el('th', { class: 'num' }, t.qty), el('th', { class: 'num' }, t.price), el('th', { class: 'num' }, t.amount))), el('tbody', null, rows)),
-      el('hr'), kv(t.subtotal, formatNumber(sale.subtotal)),
+      el('hr'), kv(t.subtotal, formatNumber(sale.subtotal + (sale.surchargeAmount || 0))),
       sale.discountAmount > 0 ? kv(t.discount + (sale.discountType === 'pct' ? ` (${sale.discountValue}%)` : ''), '-' + formatNumber(sale.discountAmount)) : null,
       sale.taxAmount > 0 ? kv(t.tax + ` (${sale.taxRate}%)`, formatNumber(sale.taxAmount)) : null,
       kv(t.total, formatMMK(sale.total), 'r-total'), kv(t.method, methodReceipt(sale.method)),
@@ -2594,7 +2603,7 @@ window.SmartStock.i18n.addPhrases({"Today": "ယနေ့", "Business overview":
       el('ul', { class: 'list' }, row('Date', formatDate(sale.createdAt, true)), sale.staffName ? row('Staff', sale.staffName + (sale.staffCode ? ' (' + sale.staffCode + ')' : '')) : null, sale.editOfNumber ? row('Edit of', sale.editOfNumber) : null, sale.editedToNumber ? row('Replaced by', sale.editedToNumber + (sale.editReason ? ' — ' + sale.editReason : '')) : null, row('Customer', sale.customerId ? sale.customerName : 'Walk-in'), row('Payment', methodLabel(sale.method)), sale.note ? row('Note', sale.note) : null),
       el('div', { class: 'table-wrap' }, el('table', null, el('thead', null, el('tr', null, ['Item', 'Qty', 'Price', 'Discount', 'Total'].map((h, i) => el('th', { class: i ? 'num' : '' }, h)))),
         el('tbody', null, v.lines.map((l) => el('tr', null, el('td', null, l.productName, l.refundedQty ? el('span', { class: 'sub' }, formatQty(l.refundedQty) + ' refunded') : null), el('td', { class: 'num' }, formatQty(l.qty)), el('td', { class: 'num' }, formatMMK(l.unitPrice)), el('td', { class: 'num' }, l.discountAmount ? '-' + formatMMK(l.discountAmount) : '—'), el('td', { class: 'num' }, formatMMK(l.lineTotal))))))),
-      el('ul', { class: 'list' }, row('Subtotal', formatMMK(sale.subtotal)), sale.discountAmount ? row('Discount', '-' + formatMMK(sale.discountAmount)) : null, sale.taxAmount ? row('Tax (' + sale.taxRate + '%)', formatMMK(sale.taxAmount)) : null, row('Total', formatMMK(sale.total)),
+      el('ul', { class: 'list' }, row('Subtotal', formatMMK(sale.subtotal)), sale.discountAmount ? row('Discount', '-' + formatMMK(sale.discountAmount)) : null, sale.surchargeAmount ? row('Surcharge', '+' + formatMMK(sale.surchargeAmount)) : null, sale.taxAmount ? row('Tax (' + sale.taxRate + '%)', formatMMK(sale.taxAmount)) : null, row('Total', formatMMK(sale.total)),
         row('Paid', formatMMK(sale.paid)), sale.change ? row('Change given', formatMMK(sale.change)) : null, sale.balance ? row('Unpaid balance', formatMMK(sale.balance)) : null, sale.refundedTotal ? row('Refunded', formatMMK(sale.refundedTotal)) : null),
       (sale.refunds || []).length ? el('div', null, el('h2', { class: 'small', style: 'margin:10px 0 4px' }, 'Refund history'), el('ul', { class: 'list' }, sale.refunds.map((r) => el('li', null, el('span', null, formatDate(r.at, true) + ' · ' + r.reason), el('span', null, formatMMK(r.amount)))))) : null,
       sale.cancelReason ? el('p', { class: 'muted small' }, 'Cancelled: ' + sale.cancelReason) : null, sale.failReason ? el('p', { class: 'muted small' }, sale.failReason) : null),
@@ -2659,7 +2668,8 @@ window.SmartStock.i18n.addPhrases({"Today": "ယနေ့", "Business overview":
     try {
       cancel(sale.id, { reason: 'Edited: ' + reason, method: sale.method });
       const same = spec.discountType === sale.discountType && Number(spec.discountValue || 0) === Number(sale.discountValue || 0);
-      const r = complete({ lines, discountType: spec.discountType, discountValue: spec.discountValue }, { customerId: sale.customerId, method: spec.method || sale.method, received: (spec.received === '' || spec.received == null) ? price({ lines, discountType: spec.discountType, discountValue: spec.discountValue }).total : spec.received, token: SS.storage.uid('tok'), note: spec.note != null ? spec.note : sale.note,
+      const sur = { surchargeType: sale.surchargeType, surchargeValue: sale.surchargeValue };
+      const r = complete(Object.assign({ lines, discountType: spec.discountType, discountValue: spec.discountValue }, sur), { customerId: sale.customerId, method: spec.method || sale.method, received: (spec.received === '' || spec.received == null) ? price(Object.assign({ lines, discountType: spec.discountType, discountValue: spec.discountValue }, sur)).total : spec.received, token: SS.storage.uid('tok'), note: spec.note != null ? spec.note : sale.note,
         actor: { staffId: sale.staffId || null, name: sale.staffName || 'Owner', staffCode: sale.staffCode || '', role: sale.byRole || 'owner' }, editOf: sale.id, editOfNumber: sale.number, skipCap: same, approval: opts.approval });
       SS.storage.collection.update('sales', sale.id, { editedTo: r.sale.id, editedToNumber: r.sale.number, editReason: reason, editedBy: SS.auth.label(), editedAt: Date.now() });
       SS.audit.record('sale.edited', { type: 'sale', id: sale.id, label: sale.number + ' → ' + r.sale.number }, { total: sale.total, items: sale.lines.length }, { total: r.sale.total, items: r.sale.lines.length, reason });
@@ -2675,7 +2685,7 @@ window.SmartStock.i18n.addPhrases({"Today": "ယနေ့", "Business overview":
     const note = el('input', { class: 'input', id: 'edNote', value: sale.note || '' }); const reason = el('input', { class: 'input', id: 'edReason', placeholder: 'e.g. wrong quantity entered' });
     const products = SS.storage.read('products').filter((p) => p.status !== 'archived'); const addSel = ui.select('edAdd', [['', '— add a product —']].concat(products.map((p) => [p.id, p.name])), '');
     const spec = () => ({ lines: rows, discountType: dType.value, discountValue: Number(dVal.value) || 0, method: meth.value, received: recv.value, note: note.value, reason: reason.value });
-    const upd = () => { try { const p = price({ lines: rows.filter((r) => qty(r.qty) > 0), discountType: dType.value, discountValue: dVal.value }); preview.textContent = 'New total: ' + formatMMK(p.total) + ' (was ' + formatMMK(sale.total) + '). Stock is corrected automatically.'; } catch (e) { preview.textContent = e.message; } };
+    const upd = () => { try { const p = price({ lines: rows.filter((r) => qty(r.qty) > 0), discountType: dType.value, discountValue: dVal.value, surchargeType: sale.surchargeType, surchargeValue: sale.surchargeValue }); preview.textContent = 'New total: ' + formatMMK(p.total) + ' (was ' + formatMMK(sale.total) + '). Stock is corrected automatically.'; } catch (e) { preview.textContent = e.message; } };
     const draw = () => { clear(holder); holder.append(el('div', { class: 'table-wrap' }, el('table', null, el('thead', null, el('tr', null, el('th', null, 'Item'), el('th', { class: 'num' }, 'Price'), el('th', { class: 'num' }, 'Qty'))),
       el('tbody', null, rows.map((r) => { const q = el('input', { class: 'input', type: 'number', min: '0', step: 'any', value: r.qty, style: 'width:100px;text-align:right', 'aria-label': 'Quantity of ' + r.name }); q.addEventListener('input', () => { r.qty = q.value; upd(); });
         return el('tr', null, el('td', null, r.name), el('td', { class: 'num' }, r.keepPrice ? formatMMK(r.unitPrice) : 'current'), el('td', { class: 'num' }, q)); }))))); upd(); };
@@ -2701,7 +2711,7 @@ window.SmartStock.i18n.addPhrases({"Today": "ယနေ့", "Business overview":
   const ui = SS.ui;
 
   let cart = newCart();
-  function newCart() { return { lines: [], discountType: 'amt', discountValue: 0, customerId: '', method: '', received: '', receivedEdited: false, note: '', token: SS.storage ? SS.storage.uid('tok') : String(Date.now()), busy: false }; }
+  function newCart() { return { lines: [], discountType: 'amt', discountValue: 0, surchargeType: 'amt', surchargeValue: 0, customerId: '', method: '', received: '', receivedEdited: false, note: '', token: SS.storage ? SS.storage.uid('tok') : String(Date.now()), busy: false }; }
 
   /* ---------- Cart operations ---------- */
   function addProduct(id, q) {
@@ -2798,6 +2808,8 @@ window.SmartStock.i18n.addPhrases({"Today": "ယနေ့", "Business overview":
       cust.addEventListener('change', () => { cart.customerId = cust.value; cart.receivedEdited = false; redraw(); });   // prices follow the customer's price level
       const dType = ui.select('posDType', [['amt', 'MMK'], ['pct', '%']], cart.discountType); const dVal = el('input', { class: 'input', id: 'posDVal', type: 'number', min: '0', step: 'any', value: cart.discountValue || '', 'aria-label': 'Sale discount', style: 'width:110px' });
       dType.addEventListener('change', () => { cart.discountType = dType.value; redraw(); }); dVal.addEventListener('change', () => { cart.discountValue = Number(dVal.value) || 0; cart.receivedEdited = false; redraw(); });
+      const sType = ui.select('posSType', [['amt', 'MMK'], ['pct', '%']], cart.surchargeType); const sVal = el('input', { class: 'input', id: 'posSVal', type: 'number', min: '0', step: 'any', value: cart.surchargeValue || '', 'aria-label': 'Sale surcharge', style: 'width:110px' });
+      sType.addEventListener('change', () => { cart.surchargeType = sType.value; cart.receivedEdited = false; redraw(); }); sVal.addEventListener('change', () => { cart.surchargeValue = Number(sVal.value) || 0; cart.receivedEdited = false; redraw(); });
       const meth = ui.select('posMethod', SS.sales.METHODS.map((m) => [m[0], m[1]]), method); meth.addEventListener('change', () => { cart.method = meth.value; redraw(); });
       const recv = el('input', { class: 'input', id: 'posRecv', type: 'number', min: '0', step: '1', inputmode: 'numeric', value: receivedVal, 'aria-label': 'Amount received' });
       const info = el('div', { class: 'pos-pay-info' });
@@ -2813,6 +2825,8 @@ window.SmartStock.i18n.addPhrases({"Today": "ယနေ့", "Business overview":
           el('div', { class: 'r-row' }, el('span', null, 'Sale discount'), el('span', { class: 'toolbar', style: 'margin:0' }, dType, dVal)),
           pr.discountError ? el('div', { class: 'err' }, pr.discountError) : null,
           pr.discountAmount ? el('div', { class: 'r-row' }, el('span', { class: 'muted' }, 'Discount applied'), el('span', null, '−' + formatMMK(pr.discountAmount))) : null,
+          el('div', { class: 'r-row' }, el('span', null, 'Surcharge'), el('span', { class: 'toolbar', style: 'margin:0' }, sType, sVal)),
+          pr.surchargeAmount ? el('div', { class: 'r-row' }, el('span', { class: 'muted' }, 'Surcharge added'), el('span', null, '+' + formatMMK(pr.surchargeAmount))) : null,
           pr.taxAmount ? el('div', { class: 'r-row' }, el('span', null, 'Tax (' + pr.taxRate + '%)'), el('span', null, formatMMK(pr.taxAmount))) : null,
           el('div', { class: 'r-row pos-total' }, el('span', null, 'Total'), el('span', null, formatMMK(pr.total)))),
         el('div', { class: 'pos-pay' },
@@ -2970,7 +2984,7 @@ window.SmartStock.i18n.addPhrases({"Today": "ယနေ့", "Business overview":
       tbl([['No.'], ['Date'], ['Status'], ['Total', 1], ['Unpaid', 1]], sales.map((s) => el('tr', null, el('td', null, el('button', { class: 'link-btn', type: 'button', onclick: () => SS.sales.openDetails(s.id, onChange) }, s.number)), el('td', null, formatDate(s.createdAt, true)), el('td', null, ui.badge(SS.sales.statusOf(s)[0], SS.sales.statusOf(s)[1])), el('td', { class: 'num' }, formatMMK(s.total)), el('td', { class: 'num' }, s.balance > 0 ? formatMMK(s.balance) : '—'))), 'No purchases yet.'),
       el('h2', { class: 'small', style: 'margin:12px 0 6px' }, 'Payments received'),
       tbl([['Date'], ['Sale'], ['Method'], ['Amount', 1]], pays.map((p) => el('tr', null, el('td', null, formatDate(p.createdAt, true)), el('td', null, num[p.saleId] || '—'), el('td', null, SS.sales.methodLabel(p.method)), el('td', { class: 'num' }, formatMMK(p.amount)))), 'No payments received yet.')),
-      actions: [{ label: 'Close' }, { label: 'Edit', onClick: () => { setTimeout(() => openForm(id, onChange), 0); } }].concat(c.outstandingBalance > 0 ? [{ label: 'Receive payment', kind: 'primary', onClick: () => { setTimeout(() => SS.payments.openDialog({ kind: 'customer', id, onDone: onChange }), 0); } }] : []) });
+      actions: [{ label: 'Close' }, { label: 'Edit', onClick: () => { setTimeout(() => openForm(id, onChange), 0); } }].concat([{ label: 'Change balance', onClick: () => { setTimeout(() => openAdjust(id, onChange), 0); } }]).concat(c.outstandingBalance > 0 ? [{ label: 'Receive payment', kind: 'primary', onClick: () => { setTimeout(() => SS.payments.openDialog({ kind: 'customer', id, onDone: onChange }), 0); } }] : []) });
   }
 
   function page(root) {
@@ -2991,6 +3005,7 @@ window.SmartStock.i18n.addPhrases({"Today": "ယနေ့", "Business overview":
         { key: 'outstandingBalance', label: 'Owes you', num: true, render: (c) => (c.outstandingBalance > 0 ? formatMMK(c.outstandingBalance) : '—') },
         { key: 'status', label: 'Status', render: (c) => (c.status === 'archived' ? ui.badge('Archived', 'warning') : ui.badge('Active', 'success')) },
         { key: 'act', label: '', sortable: false, render: (c) => el('div', { class: 'row-actions' }, c.outstandingBalance > 0 ? el('button', { class: 'btn sm', type: 'button', onclick: () => SS.payments.openDialog({ kind: 'customer', id: c.id, onDone: draw }) }, 'Receive') : null,
+          el('button', { class: 'btn sm', type: 'button', onclick: () => openAdjust(c.id, draw) }, 'Change balance'),
           el('button', { class: 'btn sm', type: 'button', onclick: () => openForm(c.id, draw) }, 'Edit'), SS.auth.ownerOnly(el('button', { class: 'btn sm', type: 'button', onclick: () => { setStatus(c.id, c.status === 'archived' ? 'active' : 'archived'); draw(); } }, c.status === 'archived' ? 'Restore' : 'Archive'))) }] });
       clear(holder); holder.append(t.node);
     }
@@ -3001,7 +3016,27 @@ window.SmartStock.i18n.addPhrases({"Today": "ယနေ့", "Business overview":
     draw();
   }
 
-  SS.customers = { all, save, openForm, openDetails };
+  /** Owner sets the balance by hand. The difference to the unpaid sales is kept in manualBalance. */
+  function adjustBalance(id, newBalance, note) {
+    if (!SS.auth.isSignedIn()) throw new Error('Please sign in first.');
+    const c = SS.storage.collection.byId('customers', id); if (!c) throw new Error('Customer not found.');
+    const v = Number(newBalance); if (!Number.isFinite(v) || v < 0 || Math.round(v) !== v) throw new Error('Enter a whole amount of 0 or more.');
+    const salesOpen = SS.storage.read('sales').filter((s) => s.customerId === id && s.status === 'completed').reduce((a, s) => a + toInt(s.balance), 0);
+    const rec = SS.storage.collection.update('customers', id, { outstandingBalance: v, manualBalance: v - salesOpen });
+    SS.audit.record('customer.balance_adjusted', { type: 'customer', id, label: c.name }, { outstanding: toInt(c.outstandingBalance) }, { outstanding: v, note: String(note || '').trim() });
+    return rec;
+  }
+  function openAdjust(id, onDone) {
+    const c = SS.storage.collection.byId('customers', id); if (!c) return;
+    const amt = el('input', { class: 'input', id: 'adjAmt', type: 'number', min: '0', step: '1', inputmode: 'numeric', value: toInt(c.outstandingBalance) || '' , placeholder: '0' });
+    const note = el('input', { class: 'input', id: 'adjNote' });
+    SS.utils.openModal({ title: 'Change balance: ' + c.name,
+      body: el('div', null, el('p', { class: 'muted' }, 'Owes you now ' + formatMMK(c.outstandingBalance)), ui.field('New amount owed (MMK)', 'adjAmt', amt), ui.field('Reason (optional)', 'adjNote', note)),
+      actions: [{ label: SS.i18n.t('cancel') }, { label: 'Save', kind: 'primary', onClick: () => {
+        try { adjustBalance(id, amt.value, note.value); SS.utils.toast('Balance updated.', 'success'); if (onDone) onDone(); } catch (e) { SS.utils.toast(e.message, 'error'); return false; }
+      } }] });
+  }
+  SS.customers = { all, save, openForm, openDetails, adjustBalance, openAdjust };
   SS.pages = SS.pages || {}; SS.pages.customers = page;
 })();
 
@@ -3704,7 +3739,7 @@ window.SmartStock.i18n.addPhrases({"Today": "ယနေ့", "Business overview":
     const sales = SS.storage.read('sales'), pays = SS.storage.read('payments'), checks = []; const add = (id, label, issues) => checks.push({ id, label, ok: !issues.length, issues });
     const done = sales.filter((s) => s.status === 'completed' || s.status === 'cancelled');
     // 1 customer balances
-    add('customers', 'Customer balances equal their unpaid sales', SS.storage.read('customers').map((c) => { const u = sum(sales.filter((s) => s.customerId === c.id && s.status === 'completed'), (s) => s.balance); return u === toInt(c.outstandingBalance) ? null : `${c.name}: balance ${formatMMK(c.outstandingBalance)} but unpaid sales ${formatMMK(u)}`; }).filter(Boolean));
+    add('customers', 'Customer balances equal their unpaid sales', SS.storage.read('customers').map((c) => { const u = sum(sales.filter((s) => s.customerId === c.id && s.status === 'completed'), (s) => s.balance); return u + toInt(c.manualBalance) === toInt(c.outstandingBalance) ? null : `${c.name}: balance ${formatMMK(c.outstandingBalance)} but unpaid sales ${formatMMK(u)} + manual ${formatMMK(toInt(c.manualBalance))}`; }).filter(Boolean));
     // 2 supplier balances
     add('suppliers', 'Supplier balances equal their unpaid purchases', SS.storage.read('suppliers').map((s) => { const u = sum(SS.storage.read('purchases').filter((p) => p.supplierId === s.id && p.status === 'confirmed'), (p) => p.balance); return u === toInt(s.outstandingBalance) ? null : `${s.name}: balance ${formatMMK(s.outstandingBalance)} but unpaid purchases ${formatMMK(u)}`; }).filter(Boolean));
     // 3 each sale: paid + balance − refunds paid out = total − refunds
@@ -5519,6 +5554,9 @@ window.SmartStock.i18n.addPhrases({"Today": "ယနေ့", "Business overview":
   }
   function afterLogin() { applyTheme(); updateStatic(); renderNav(); updateUser(); route(); if (SS.auth.isOwner() && !location.hash) location.hash = '#/dashboard'; }
 
+  /* A number box that holds 0 is cleared when you tap it, so typing never leaves stray zeros; an empty box goes back to 0 when you leave it. */
+  document.addEventListener('focusin', (e) => { const i = e.target; if (i && i.tagName === 'INPUT' && i.type === 'number' && i.value === '0') { i.value = ''; i.dataset.zeroed = '1'; } });
+  document.addEventListener('focusout', (e) => { const i = e.target; if (i && i.dataset && i.dataset.zeroed) { if (i.value === '') i.value = '0'; delete i.dataset.zeroed; } });
   SS.app = { start, refresh: render, applyTheme, openSearch, afterLogin };
   document.addEventListener('DOMContentLoaded', start);
 })();
