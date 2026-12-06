@@ -453,6 +453,7 @@ window.SmartStock.i18n.addPhrases({"Search…": "ရှာဖွေရန်…"
 window.SmartStock.i18n.addPhrases({"Set all costs to purchase price": "ကုန်ကျစရိတ်အားလုံးကို ဝယ်စျေးနဲ့ ညှိမည်", "Set cost to purchase price?": "ကုန်ကျစရိတ်ကို ဝယ်စျေးနဲ့ ညှိမလား?", "Set cost": "ညှိမည်"});
 window.SmartStock.i18n.addPhrases({"Products with purchase, selling and wholesale prices.": "ဝယ်စျေး၊ ရောင်းစျေးနှင့် လက်ကားစျေးပါသော ကုန်ပစ္စည်းများ။"});
 window.SmartStock.i18n.addPhrases({"Today": "ယနေ့", "Business overview": "လုပ်ငန်းအနှစ်ချုပ်", "Sales & trends": "ရောင်းချမှုနှင့် လမ်းကြောင်း", "Stock & products": "ကုန်ပစ္စည်းနှင့် လက်ကျန်", "Money & recent sales": "ငွေကြေးနှင့် လတ်တလောရောင်းချမှု", "More activity": "နောက်ထပ်လှုပ်ရှားမှုများ", "Today's total sales": "ယနေ့စုစုပေါင်းရောင်းချမှု", "Today's net sales": "ယနေ့အသားတင်ရောင်းချမှု", "Total sales minus customer balance": "စုစုပေါင်းရောင်းချမှုမှ ဖောက်သည်ပေးရန်ကျန်ငွေကို နုတ်ထားသည်", "Customer balance on today's sales": "ယနေ့ရောင်းချမှုတွင် ဖောက်သည်ပေးရန်ကျန်ငွေ", "Not yet paid by customers": "ဖောက်သည်များ မပေးရသေးပါ", "All of today's sales are paid": "ယနေ့ရောင်းချမှုအားလုံး ပေးပြီးပြီ", "Customers' outstanding balance": "ဖောက်သည်များပေးရန်ကျန်ငွေ", "customer(s) owe": "ဦး ပေးရန်ကျန်", "View customers": "ဖောက်သည်များကြည့်ရန်", "Total stock value": "စတော့စုစုပေါင်းတန်ဖိုး", "Monthly sales": "လစဉ်ရောင်းချမှု"});
+window.SmartStock.i18n.addPhrases({"Item surcharge": "ပစ္စည်းတိုးဈေး", "Surcharge +": "တိုးဈေး +"});
 window.SmartStock.i18n.addPhrases({"Surcharge": "တိုးဈေး", "Surcharge added": "တိုးဈေးထည့်ပြီး"});
 window.SmartStock.i18n.addPhrases({"Change balance": "ကျန်ငွေပြင်မည်", "Change balance: ": "ကျန်ငွေပြင်ရန် - ", "Owes you now ": "ယခု ပေးရန်ကျန် ", "New amount owed (MMK)": "ပေးရန်ကျန်ငွေအသစ် (ကျပ်)", "Reason (optional)": "အကြောင်းပြချက် (မဖြည့်လည်းရ)", "Balance updated.": "ကျန်ငွေ ပြင်ပြီးပါပြီ။"});
 })();
@@ -2361,12 +2362,13 @@ window.SmartStock.i18n.addPhrases({"Change balance": "ကျန်ငွေပ�
     const seen = new Set();
     const lines = (draft.lines || []).map((l) => {
       const p = products[l.productId]; const q = qty(l.qty);
-      const out = { productId: l.productId, qty: q, discountType: l.discountType === 'pct' ? 'pct' : 'amt', discountValue: Number(l.discountValue) || 0, error: '' };
-      if (!p) { out.error = 'Product no longer exists.'; out.productName = '(missing product)'; out.unitPrice = 0; out.gross = 0; out.discountAmount = 0; out.lineTotal = 0; return out; }
+      const out = { productId: l.productId, qty: q, discountType: l.discountType === 'pct' ? 'pct' : 'amt', discountValue: Number(l.discountValue) || 0, surchargeType: l.surchargeType === 'pct' ? 'pct' : 'amt', surchargeValue: Math.max(0, Number(l.surchargeValue) || 0), error: '' };
+      if (!p) { out.error = 'Product no longer exists.'; out.productName = '(missing product)'; out.unitPrice = 0; out.gross = 0; out.discountAmount = 0; out.lineSurcharge = 0; out.lineTotal = 0; return out; }
       Object.assign(out, { productName: p.name, sku: p.sku, unit: SS.inventory.unitOf(p), unitKind: p.unit, unitPrice: l.unitPrice != null ? toInt(l.unitPrice) : unitPriceFor(p, level).price, priceTier: l.unitPrice != null ? '' : unitPriceFor(p, level).tier, stock: SS.inventory.sellable(p) });
       out.gross = Math.round(out.unitPrice * q);
       out.discountAmount = discountOf(out.discountType, out.discountValue, out.gross);
-      out.lineTotal = out.gross - out.discountAmount;
+      out.lineSurcharge = out.surchargeType === 'pct' ? Math.round((out.gross - out.discountAmount) * out.surchargeValue / 100) : toInt(out.surchargeValue);   // extra charge on this item
+      out.lineTotal = out.gross - out.discountAmount + out.lineSurcharge;
       if (p.status === 'archived') out.error = 'This product is archived and cannot be sold.';
       else if (seen.has(p.id)) out.error = 'This product appears twice in the cart.';
       else if (!(q > 0)) out.error = 'Quantity must be greater than 0.';
@@ -2443,7 +2445,7 @@ window.SmartStock.i18n.addPhrases({"Change balance": "ကျန်ငွေပ�
     const snap = snapshot();
     try {
       const number = 'INV-' + String(SS.storage.counter('sale')).padStart(6, '0');
-      const lines = pr.lines.map((l) => ({ productId: l.productId, productName: l.productName, sku: l.sku, unit: l.unit, qty: l.qty, unitPrice: l.unitPrice, priceTier: l.priceTier || '', gross: l.gross, discountType: l.discountType, discountValue: l.discountValue,
+      const lines = pr.lines.map((l) => ({ productId: l.productId, productName: l.productName, sku: l.sku, unit: l.unit, qty: l.qty, unitPrice: l.unitPrice, priceTier: l.priceTier || '', gross: l.gross, discountType: l.discountType, discountValue: l.discountValue, surchargeType: l.surchargeType, surchargeValue: l.surchargeValue, lineSurcharge: l.lineSurcharge || 0,
         discountAmount: l.discountAmount, lineTotal: l.lineTotal, txnDiscountShare: l.txnDiscountShare, surchargeShare: l.surchargeShare || 0, lineNet: l.lineNet, costSnapshot: costOf(products[l.productId]), refundedQty: 0 }));
       let sale = SS.storage.collection.insert('sales', { number, status: 'pending', clientToken: opts.token || '', customerId: customer ? customer.id : '', customerName: customer ? customer.name : 'Walk-in',
         lines, subtotal: pr.subtotal, surchargeType: pr.surchargeType, surchargeValue: pr.surchargeValue, surchargeAmount: pr.surchargeAmount, discountType: pr.discountType, discountValue: pr.discountValue, discountAmount: pr.discountAmount, taxRate: pr.taxRate, taxAmount: pr.taxAmount, total: pr.total,
@@ -2551,7 +2553,7 @@ window.SmartStock.i18n.addPhrases({"Change balance": "ကျန်ငွေပ�
   function receiptNode(sale, size, isCopy) {
     const s = SS.settings.get(); const t = R[SS.i18n.getLang()] || R.my; const kv = (k, v, cls) => el('div', { class: 'r-row ' + (cls || '') }, el('span', null, k), el('span', null, v));
     const rows = sale.lines.map((l) => {
-      const r = [el('tr', null, el('td', { class: 'r-name' }, l.productName), el('td', { class: 'num' }, formatQty(l.qty)), el('td', { class: 'num' }, formatNumber(l.unitPrice)), el('td', { class: 'num' }, formatNumber(l.gross + (l.surchargeShare || 0))))];   // surcharge is folded into the amount, never printed as its own line
+      const r = [el('tr', null, el('td', { class: 'r-name' }, l.productName), el('td', { class: 'num' }, formatQty(l.qty)), el('td', { class: 'num' }, formatNumber(l.unitPrice)), el('td', { class: 'num' }, formatNumber(l.gross + (l.lineSurcharge || 0) + (l.surchargeShare || 0))))];   // surcharge is folded into the amount, never printed as its own line
       if (l.discountAmount > 0) r.push(el('tr', { class: 'r-sub' }, el('td', { colspan: '3' }, t.discount + (l.discountType === 'pct' ? ` (${l.discountValue}%)` : '')), el('td', { class: 'num' }, '-' + formatNumber(l.discountAmount))));
       return r;
     });
@@ -2662,7 +2664,7 @@ window.SmartStock.i18n.addPhrases({"Change balance": "ကျန်ငွေပ�
     SS.auth.assertCanModifySale(sale);
     if ((sale.refunds || []).length) throw new Error('This sale already has refunds, so it cannot be edited. Refund or cancel the rest instead.');
     const reason = String(spec.reason || '').trim(); if (!reason) throw new Error('A reason is required.');
-    const lines = (spec.lines || []).filter((l) => qty(l.qty) > 0).map((l) => ({ productId: l.productId, qty: l.qty, unitPrice: l.keepPrice ? l.unitPrice : undefined, discountType: l.discountType || 'amt', discountValue: l.discountValue || 0 }));
+    const lines = (spec.lines || []).filter((l) => qty(l.qty) > 0).map((l) => ({ productId: l.productId, qty: l.qty, unitPrice: l.keepPrice ? l.unitPrice : undefined, discountType: l.discountType || 'amt', discountValue: l.discountValue || 0, surchargeType: l.surchargeType, surchargeValue: l.surchargeValue || 0 }));
     if (!lines.length) throw new Error('A sale needs at least one item. Use Cancel sale to reverse it completely.');
     const snap = snapshot();
     try {
@@ -2678,7 +2680,7 @@ window.SmartStock.i18n.addPhrases({"Change balance": "ကျန်ငွေပ�
   }
 
   function openEditDialog(sale, onDone) {
-    const rows = sale.lines.map((l) => ({ productId: l.productId, name: l.productName, qty: l.qty, unitPrice: l.unitPrice, keepPrice: true, discountType: l.discountType, discountValue: l.discountValue }));
+    const rows = sale.lines.map((l) => ({ productId: l.productId, name: l.productName, qty: l.qty, unitPrice: l.unitPrice, keepPrice: true, discountType: l.discountType, discountValue: l.discountValue, surchargeType: l.surchargeType, surchargeValue: l.surchargeValue }));
     const holder = el('div'); const preview = el('p', { class: 'muted small' });
     const dType = ui.select('edDType', [['amt', 'MMK'], ['pct', '%']], sale.discountType); const dVal = el('input', { class: 'input', id: 'edDVal', type: 'number', min: '0', step: 'any', value: sale.discountValue || '' });
     const meth = ui.select('edMethod', METHODS.map((m) => [m[0], m[1]]), sale.method); const recv = el('input', { class: 'input', id: 'edRecv', type: 'number', min: '0', step: '1', placeholder: 'Blank = exact total' });
@@ -2737,6 +2739,11 @@ window.SmartStock.i18n.addPhrases({"Change balance": "ကျန်ငွေပ�
     const type = ui.select('ldType', [['amt', 'MMK'], ['pct', '%']], line.discountType); const val = el('input', { class: 'input', id: 'ldVal', type: 'number', min: '0', step: 'any', value: line.discountValue || '' });
     SS.utils.openModal({ title: 'Item discount', body: el('div', { class: 'form-grid' }, ui.field('Type', 'ldType', type), ui.field('Value', 'ldVal', val)),
       actions: [{ label: SS.i18n.t('cancel') }, { label: 'Clear', onClick: () => { line.discountValue = 0; redraw(); } }, { label: 'Apply', kind: 'primary', onClick: () => { line.discountType = type.value; line.discountValue = Number(val.value) || 0; redraw(); } }] });
+  }
+  function openLineSurcharge(line) {
+    const type = ui.select('lsType', [['amt', 'MMK'], ['pct', '%']], line.surchargeType || 'amt'); const val = el('input', { class: 'input', id: 'lsVal', type: 'number', min: '0', step: 'any', value: line.surchargeValue || '' });
+    SS.utils.openModal({ title: 'Item surcharge', body: el('div', { class: 'form-grid' }, ui.field('Type', 'lsType', type), ui.field('Value', 'lsVal', val)),
+      actions: [{ label: SS.i18n.t('cancel') }, { label: 'Clear', onClick: () => { line.surchargeValue = 0; cart.receivedEdited = false; redraw(); } }, { label: 'Apply', kind: 'primary', onClick: () => { line.surchargeType = type.value; line.surchargeValue = Number(val.value) || 0; cart.receivedEdited = false; redraw(); } }] });
   }
   function openQuickCustomer() {
     const name = el('input', { class: 'input', id: 'qcName' }); const phone = el('input', { class: 'input', id: 'qcPhone', type: 'tel' });
@@ -2800,6 +2807,7 @@ window.SmartStock.i18n.addPhrases({"Change balance": "ကျန်ငွေပ�
             el('button', { class: 'btn sm', type: 'button', 'aria-label': 'Increase', onclick: () => { l.qty = qty(l.qty + 1); cart.receivedEdited = false; redraw(); } }, '+'),
             el('span', { class: 'muted small' }, '× ' + formatMMK(pl.unitPrice) + (pl.priceTier === 'wholesale' ? ' · ' + SS.i18n.tr('Wholesale price') : '')),
             el('button', { class: 'btn sm', type: 'button', onclick: () => openLineDiscount(l) }, pl.discountAmount ? 'Disc −' + formatMMK(pl.discountAmount) : 'Discount'),
+            el('button', { class: 'btn sm', type: 'button', onclick: () => openLineSurcharge(l) }, pl.lineSurcharge ? 'Surcharge +' + formatMMK(pl.lineSurcharge) : 'Surcharge'),
             el('button', { class: 'btn sm', type: 'button', 'aria-label': 'Remove ' + pl.productName, onclick: () => { cart.lines.splice(i, 1); cart.receivedEdited = false; redraw(); } }, SS.icons.make('x', 16))),
           pl.error ? el('div', { class: 'err' }, pl.error) : null); });
 
