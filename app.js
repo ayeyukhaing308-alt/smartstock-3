@@ -2799,7 +2799,7 @@ window.SmartStock.i18n.addPhrases({"Change balance": "ကျန်ငွေပ�
       const topbar = document.querySelector('.topbar'); const room = innerHeight - (topbar ? topbar.offsetHeight : 64) - 24; const ul = cartHolder.querySelector('.pos-lines');
       if (ul) ul.style.maxHeight = '';
       const other = cartHolder.offsetHeight - (ul ? ul.offsetHeight : 0); const avail = room - other;
-      if (ul && avail >= 150) { ul.style.maxHeight = Math.min(avail, innerHeight * 0.4) + 'px'; cartHolder.classList.remove('tall'); }   // shrink the item list so the whole cart fits on screen
+      if (ul && avail >= 120) { ul.style.maxHeight = Math.min(avail, innerHeight * 0.4) + 'px'; cartHolder.classList.remove('tall'); }   // shrink the item list so the whole cart fits on screen
       else cartHolder.classList.toggle('tall', cartHolder.offsetHeight > room);
     };
     window.addEventListener('resize', SS.utils.debounce(() => { if (cartHolder.isConnected) fitCart(); }, 150));
@@ -2811,21 +2811,21 @@ window.SmartStock.i18n.addPhrases({"Change balance": "ကျန်ငွေပ�
         const q = el('input', { class: 'input pos-qty', type: 'number', min: '0', step: SS.inventory.isWholeUnit(SS.storage.collection.byId('products', l.productId) && SS.storage.collection.byId('products', l.productId).unit) ? '1' : 'any', value: l.qty, 'aria-label': 'Quantity for ' + pl.productName });
         q.addEventListener('change', () => { l.qty = qty(q.value); if (!(l.qty > 0)) cart.lines.splice(i, 1); cart.receivedEdited = false; redraw(); });
         return el('li', { class: 'pos-line' + (pl.error ? ' bad' : '') },
-          el('div', { class: 'pl-top' }, el('span', { class: 'pl-name' }, pl.productName), el('strong', { class: 'num' }, formatMMK(pl.lineTotal))),
+          el('div', { class: 'pl-top' }, el('span', { class: 'pl-name' }, pl.productName, el('span', { class: 'muted small pl-unit' }, ' × ' + formatMMK(pl.unitPrice) + (pl.priceTier === 'wholesale' ? ' · ' + SS.i18n.tr('Wholesale price') : ''))), el('strong', { class: 'num' }, formatMMK(pl.lineTotal)),
+            el('button', { class: 'btn xs pl-x', type: 'button', 'aria-label': 'Remove ' + pl.productName, onclick: () => { cart.lines.splice(i, 1); cart.receivedEdited = false; redraw(); } }, SS.icons.make('x', 14))),
           el('div', { class: 'pl-mid' }, el('button', { class: 'btn sm', type: 'button', 'aria-label': 'Decrease', onclick: () => { l.qty = qty(l.qty - 1); if (!(l.qty > 0)) cart.lines.splice(i, 1); cart.receivedEdited = false; redraw(); } }, '−'), q,
             el('button', { class: 'btn sm', type: 'button', 'aria-label': 'Increase', onclick: () => { l.qty = qty(l.qty + 1); cart.receivedEdited = false; redraw(); } }, '+'),
-            el('span', { class: 'muted small' }, '× ' + formatMMK(pl.unitPrice) + (pl.priceTier === 'wholesale' ? ' · ' + SS.i18n.tr('Wholesale price') : '')),
-            el('button', { class: 'btn sm', type: 'button', onclick: () => openLineDiscount(l) }, pl.discountAmount ? 'Disc −' + formatMMK(pl.discountAmount) : 'Discount'),
-            el('button', { class: 'btn sm', type: 'button', onclick: () => openLineSurcharge(l) }, pl.lineSurcharge ? 'Surcharge +' + formatMMK(pl.lineSurcharge) : 'Surcharge'),
-            el('button', { class: 'btn sm', type: 'button', 'aria-label': 'Remove ' + pl.productName, onclick: () => { cart.lines.splice(i, 1); cart.receivedEdited = false; redraw(); } }, SS.icons.make('x', 16))),
+            el('button', { class: 'btn xs', type: 'button', onclick: () => openLineDiscount(l) }, pl.discountAmount ? 'Disc −' + formatMMK(pl.discountAmount) : 'Discount'),
+            el('button', { class: 'btn xs', type: 'button', onclick: () => openLineSurcharge(l) }, pl.lineSurcharge ? 'Surcharge +' + formatMMK(pl.lineSurcharge) : 'Surcharge'),
+          ),
           pl.error ? el('div', { class: 'err' }, pl.error) : null); });
 
       const customers = SS.storage.read('customers').filter((c) => c.status !== 'archived');
       const cust = ui.select('posCust', [['', 'Walk-in customer']].concat(customers.map((c) => [c.id, c.name + (c.outstandingBalance > 0 ? ' (owes ' + SS.utils.formatNumber(c.outstandingBalance) + ')' : '')])), cart.customerId);
       cust.addEventListener('change', () => { cart.customerId = cust.value; cart.receivedEdited = false; redraw(); });   // prices follow the customer's price level
-      const dType = ui.select('posDType', [['amt', 'MMK'], ['pct', '%']], cart.discountType); const dVal = el('input', { class: 'input', id: 'posDVal', type: 'number', min: '0', step: 'any', value: cart.discountValue || '', 'aria-label': 'Sale discount', style: 'width:110px' });
+      const dType = ui.select('posDType', [['amt', 'MMK'], ['pct', '%']], cart.discountType); const dVal = el('input', { class: 'input', id: 'posDVal', type: 'number', min: '0', step: 'any', value: cart.discountValue || '', 'aria-label': 'Sale discount' });
       dType.addEventListener('change', () => { cart.discountType = dType.value; redraw(); }); dVal.addEventListener('change', () => { cart.discountValue = Number(dVal.value) || 0; cart.receivedEdited = false; redraw(); });
-      const sType = ui.select('posSType', [['amt', 'MMK'], ['pct', '%']], cart.surchargeType); const sVal = el('input', { class: 'input', id: 'posSVal', type: 'number', min: '0', step: 'any', value: cart.surchargeValue || '', 'aria-label': 'Sale surcharge', style: 'width:110px' });
+      const sType = ui.select('posSType', [['amt', 'MMK'], ['pct', '%']], cart.surchargeType); const sVal = el('input', { class: 'input', id: 'posSVal', type: 'number', min: '0', step: 'any', value: cart.surchargeValue || '', 'aria-label': 'Sale surcharge' });
       sType.addEventListener('change', () => { cart.surchargeType = sType.value; cart.receivedEdited = false; redraw(); }); sVal.addEventListener('change', () => { cart.surchargeValue = Number(sVal.value) || 0; cart.receivedEdited = false; redraw(); });
       const meth = ui.select('posMethod', SS.sales.METHODS.map((m) => [m[0], m[1]]), method); meth.addEventListener('change', () => { cart.method = meth.value; redraw(); });
       const recv = el('input', { class: 'input', id: 'posRecv', type: 'number', min: '0', step: '1', inputmode: 'numeric', value: receivedVal, 'aria-label': 'Amount received' });
@@ -2839,18 +2839,18 @@ window.SmartStock.i18n.addPhrases({"Change balance": "ကျန်ငွေပ�
         cart.lines.length ? el('ul', { class: 'pos-lines' }, lineEls) : el('div', { class: 'empty' }, el('strong', null, 'Cart is empty'), 'Tap a product or scan a barcode.'),
         el('div', { class: 'pos-sum' },
           el('div', { class: 'r-row' }, el('span', null, 'Subtotal'), el('span', null, formatMMK(pr.subtotal))),
-          el('div', { class: 'r-row' }, el('span', null, 'Sale discount'), el('span', { class: 'toolbar', style: 'margin:0' }, dType, dVal)),
+          el('div', { class: 'pos-adj' },
+            el('div', { class: 'field' }, el('label', { for: 'posDVal' }, 'Sale discount', pr.discountAmount ? el('span', { class: 'muted' }, '  −' + formatMMK(pr.discountAmount)) : null), el('div', { class: 'toolbar', style: 'margin:0' }, dType, dVal)),
+            el('div', { class: 'field' }, el('label', { for: 'posSVal' }, 'Surcharge', pr.surchargeAmount ? el('span', { class: 'muted' }, '  +' + formatMMK(pr.surchargeAmount)) : null), el('div', { class: 'toolbar', style: 'margin:0' }, sType, sVal))),
           pr.discountError ? el('div', { class: 'err' }, pr.discountError) : null,
-          pr.discountAmount ? el('div', { class: 'r-row' }, el('span', { class: 'muted' }, 'Discount applied'), el('span', null, '−' + formatMMK(pr.discountAmount))) : null,
-          el('div', { class: 'r-row' }, el('span', null, 'Surcharge'), el('span', { class: 'toolbar', style: 'margin:0' }, sType, sVal)),
-          pr.surchargeAmount ? el('div', { class: 'r-row' }, el('span', { class: 'muted' }, 'Surcharge added'), el('span', null, '+' + formatMMK(pr.surchargeAmount))) : null,
           pr.taxAmount ? el('div', { class: 'r-row' }, el('span', null, 'Tax (' + pr.taxRate + '%)'), el('span', null, formatMMK(pr.taxAmount))) : null,
           el('div', { class: 'r-row pos-total' }, el('span', null, 'Total'), el('span', null, formatMMK(pr.total)))),
         el('div', { class: 'pos-pay' },
-          el('div', { class: 'field' }, el('label', { for: 'posCust' }, 'Customer'), el('div', { class: 'toolbar', style: 'margin:0' }, cust, el('button', { class: 'btn sm', type: 'button', onclick: openQuickCustomer }, '+ New'))),
+          el('div', { class: 'field pos-cust' }, el('div', { class: 'toolbar', style: 'margin:0' }, cust, el('button', { class: 'btn sm', type: 'button', onclick: openQuickCustomer }, '+ New'))),
           el('div', { class: 'form-grid' }, el('div', { class: 'field' }, el('label', { for: 'posMethod' }, 'Payment method'), meth), el('div', { class: 'field' }, el('label', { for: 'posRecv' }, 'Amount received'), recv)),
-          el('div', { class: 'toolbar', style: 'margin:0 0 8px' }, el('button', { class: 'btn sm', type: 'button', onclick: () => { cart.received = ''; cart.receivedEdited = false; redraw(); } }, 'Exact amount')), info,
-          el('button', { class: 'btn primary pos-checkout', type: 'button', disabled: cart.busy || !cart.lines.length, onclick: checkout }, cart.busy ? 'Processing…' : 'Checkout  (F9)')));
+          info,
+          el('div', { class: 'pos-actions' }, el('button', { class: 'btn', type: 'button', onclick: () => { cart.received = ''; cart.receivedEdited = false; redraw(); } }, 'Exact amount'),
+            el('button', { class: 'btn primary pos-checkout', type: 'button', disabled: cart.busy || !cart.lines.length, onclick: checkout }, cart.busy ? 'Processing…' : 'Checkout  (F9)'))));
       const newLines = cartHolder.querySelector('.pos-lines'); if (newLines) newLines.scrollTop = keepScroll;   // a rebuild must not throw the item list back to the top
       fitCart();
       fab.textContent = `Cart (${cart.lines.length}) · ${formatMMK(pr.total)}`; fab.hidden = !cart.lines.length;
