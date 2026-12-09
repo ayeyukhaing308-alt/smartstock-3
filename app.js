@@ -2795,7 +2795,7 @@ window.SmartStock.i18n.addPhrases({"Change balance": "ကျန်ငွေပ�
     };
 
     redraw = function () {
-      const pr = SS.sales.price(cart); const settings = SS.settings.get(); clear(cartHolder);
+      const keepScroll = cartHolder.scrollTop; const pr = SS.sales.price(cart); const settings = SS.settings.get(); clear(cartHolder);
       const method = cart.method || settings.defaultPayment || 'cash';
       const receivedVal = cart.receivedEdited ? toInt(cart.received) : pr.total;
       const lineEls = cart.lines.map((l, i) => { const pl = pr.lines[i];
@@ -2842,6 +2842,7 @@ window.SmartStock.i18n.addPhrases({"Change balance": "ကျန်ငွေပ�
           el('div', { class: 'form-grid' }, el('div', { class: 'field' }, el('label', { for: 'posMethod' }, 'Payment method'), meth), el('div', { class: 'field' }, el('label', { for: 'posRecv' }, 'Amount received'), recv)),
           el('div', { class: 'toolbar', style: 'margin:0 0 8px' }, el('button', { class: 'btn sm', type: 'button', onclick: () => { cart.received = ''; cart.receivedEdited = false; redraw(); } }, 'Exact amount')), info,
           el('button', { class: 'btn primary pos-checkout', type: 'button', disabled: cart.busy || !cart.lines.length, onclick: checkout }, cart.busy ? 'Processing…' : 'Checkout  (F9)')));
+      cartHolder.scrollTop = keepScroll;   // a rebuild must not throw the cart back to the top
       fab.textContent = `Cart (${cart.lines.length}) · ${formatMMK(pr.total)}`; fab.hidden = !cart.lines.length;
     };
 
