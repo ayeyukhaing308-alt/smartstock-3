@@ -2794,8 +2794,17 @@ window.SmartStock.i18n.addPhrases({"Change balance": "ကျန်ငွေပ�
       if (items.length > 60) grid.append(el('div', { class: 'muted small', style: 'grid-column:1/-1' }, 'Showing 60 of ' + items.length + '. Search to narrow down.'));
     };
 
+    // A sticky cart taller than the screen can never show its bottom until the page ends, then jumps. So it sticks only while it fits; otherwise it scrolls with the page.
+    const fitCart = () => {
+      const topbar = document.querySelector('.topbar'); const room = innerHeight - (topbar ? topbar.offsetHeight : 64) - 24; const ul = cartHolder.querySelector('.pos-lines');
+      if (ul) ul.style.maxHeight = '';
+      const other = cartHolder.offsetHeight - (ul ? ul.offsetHeight : 0); const avail = room - other;
+      if (ul && avail >= 150) { ul.style.maxHeight = Math.min(avail, innerHeight * 0.4) + 'px'; cartHolder.classList.remove('tall'); }   // shrink the item list so the whole cart fits on screen
+      else cartHolder.classList.toggle('tall', cartHolder.offsetHeight > room);
+    };
+    window.addEventListener('resize', SS.utils.debounce(() => { if (cartHolder.isConnected) fitCart(); }, 150));
     redraw = function () {
-      const keepScroll = cartHolder.scrollTop; const pr = SS.sales.price(cart); const settings = SS.settings.get(); clear(cartHolder);
+      const oldLines = cartHolder.querySelector('.pos-lines'); const keepScroll = oldLines ? oldLines.scrollTop : 0; const pr = SS.sales.price(cart); const settings = SS.settings.get(); clear(cartHolder);
       const method = cart.method || settings.defaultPayment || 'cash';
       const receivedVal = cart.receivedEdited ? toInt(cart.received) : pr.total;
       const lineEls = cart.lines.map((l, i) => { const pl = pr.lines[i];
@@ -2842,7 +2851,8 @@ window.SmartStock.i18n.addPhrases({"Change balance": "ကျန်ငွေပ�
           el('div', { class: 'form-grid' }, el('div', { class: 'field' }, el('label', { for: 'posMethod' }, 'Payment method'), meth), el('div', { class: 'field' }, el('label', { for: 'posRecv' }, 'Amount received'), recv)),
           el('div', { class: 'toolbar', style: 'margin:0 0 8px' }, el('button', { class: 'btn sm', type: 'button', onclick: () => { cart.received = ''; cart.receivedEdited = false; redraw(); } }, 'Exact amount')), info,
           el('button', { class: 'btn primary pos-checkout', type: 'button', disabled: cart.busy || !cart.lines.length, onclick: checkout }, cart.busy ? 'Processing…' : 'Checkout  (F9)')));
-      cartHolder.scrollTop = keepScroll;   // a rebuild must not throw the cart back to the top
+      const newLines = cartHolder.querySelector('.pos-lines'); if (newLines) newLines.scrollTop = keepScroll;   // a rebuild must not throw the item list back to the top
+      fitCart();
       fab.textContent = `Cart (${cart.lines.length}) · ${formatMMK(pr.total)}`; fab.hidden = !cart.lines.length;
     };
 
